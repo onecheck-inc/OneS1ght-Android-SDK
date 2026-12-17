@@ -31,7 +31,7 @@ internal class UploadPipeline(
     private val scope: CoroutineScope,
     private val clock: () -> Long,
     private val flushThreshold: Int,
-    private val flushIntervalMs: Long,
+    flushIntervalMs: Long,
     maxPerRequest: Int,
     /** 지금 세션의 귀속 키(프로필·방문) — 프로필이 없으면 보내지 않는다. */
     private val owner: () -> Owner?,
@@ -46,6 +46,9 @@ internal class UploadPipeline(
 
     /** 서버 전송 주기(Hz) — verify 가 내려준 값. 범위 밖·미회신은 기본값(4Hz)으로 접힌 값이 들어온다. */
     var positionRateHz: Int = PositionRate.DEFAULT_HZ
+
+    /** 전송 타이머 간격(ms) — 생성자 값으로 시작, verify 가 upload_interval_sec 를 주면 그 값. 다음 [startTimer] 부터 적용. */
+    var flushIntervalMs: Long = flushIntervalMs
 
     /** 서버 전송용 좌표 다운샘플 기준 시각 — 판정 입력은 솎지 않는다. */
     private var lastRecordedAt: Long? = null

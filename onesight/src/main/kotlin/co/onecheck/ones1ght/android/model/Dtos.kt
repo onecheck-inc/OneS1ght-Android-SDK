@@ -254,6 +254,8 @@ internal data class ResVerify(
     @SerialName("tenant_code") val tenantCode: String? = null,
     @SerialName("position_rate_hz") val positionRateHz: Int? = null,
     @SerialName("remote_config") val remoteConfig: Map<String, String>? = null,
+    /** 좌표 전송 간격(초) — 콘솔이 정한다(지금은 데모 키만). 없거나 타입이 어긋나면 null → SDK 기본 간격 그대로. */
+    @SerialName("upload_interval_sec") val uploadIntervalSec: Int? = null,
 )
 
 /**
@@ -269,6 +271,7 @@ internal object ResVerifySerializer : KSerializer<ResVerify> {
         element<String>("tenant_code", isOptional = true)
         element<Int>("position_rate_hz", isOptional = true)
         element("remote_config", LenientStringMapSerializer.descriptor, isOptional = true)
+        element<Int>("upload_interval_sec", isOptional = true)
     }
 
     override fun deserialize(decoder: Decoder): ResVerify {
@@ -293,12 +296,17 @@ internal object ResVerifySerializer : KSerializer<ResVerify> {
 
         val remoteConfig = obj["remote_config"]?.let { parseLenientStringMap(it) }
 
+        val uploadIntervalSec = (obj["upload_interval_sec"] as? JsonPrimitive)
+            ?.takeIf { !it.isString }
+            ?.intOrNull
+
         return ResVerify(
             valid = valid,
             positioningEnabled = positioningEnabled,
             tenantCode = tenantCode,
             positionRateHz = positionRateHz,
             remoteConfig = remoteConfig,
+            uploadIntervalSec = uploadIntervalSec,
         )
     }
 
@@ -313,6 +321,7 @@ internal object ResVerifySerializer : KSerializer<ResVerify> {
             value.remoteConfig?.let { map ->
                 put("remote_config", buildJsonObject { map.forEach { (k, v) -> put(k, v) } })
             }
+            value.uploadIntervalSec?.let { put("upload_interval_sec", it) }
         }
         jsonEncoder.encodeJsonElement(json)
     }

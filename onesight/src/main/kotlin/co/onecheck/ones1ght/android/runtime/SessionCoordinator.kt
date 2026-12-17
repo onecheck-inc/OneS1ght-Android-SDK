@@ -184,6 +184,9 @@ internal class SessionCoordinator(
     /** 서버가 verify 로 내려준 좌표 전송 주기(Hz). */
     val positionRateHz: Int get() = uploads.positionRateHz
 
+    /** 좌표 전송 타이머 간격(ms) — 생성자 값, verify 가 upload_interval_sec 를 주면 그 값. */
+    val uploadIntervalMs: Long get() = uploads.flushIntervalMs
+
     /** setFloorMap 결과 — start 시 provider 에 주입. */
     var floorState: FloorState? = null
         private set
@@ -304,6 +307,14 @@ internal class SessionCoordinator(
         )
         if (positionRateHz != PositionRate.DEFAULT_HZ) {
             report(SdkInfoCode.RATE_APPLIED, "rate=$positionRateHz", message = SdkLocalized.t("coord.rateApplied", positionRateHz))
+        }
+        // 좌표 전송 간격 — 서버가 줄 때만 바꾼다(지금은 데모 키 2초). 공개 코드는 늘리지 않고 같은 I5001 로 남긴다(iOS 와 같음).
+        verified.uploadIntervalSec?.let { sec ->
+            val n = sec.coerceIn(UploadInterval.MIN_SEC, UploadInterval.MAX_SEC)
+            uploads.flushIntervalMs = n * 1_000L
+            if (n != 60) {
+                report(SdkInfoCode.RATE_APPLIED, "upload=${n}s", message = SdkLocalized.t("coord.uploadIntervalApplied", n))
+            }
         }
         isPrepared = true
     }

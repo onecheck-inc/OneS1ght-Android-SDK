@@ -25,6 +25,17 @@ class DtosTest {
         assertTrue(res.positioningEnabled)
     }
 
+    // 좌표 전송 간격(초) — 데모 키만 서버가 준다. 타입이 어긋나도 초기화는 막지 않는다(iOS try? 와 같음).
+    @Test fun decodeResVerify_uploadInterval() {
+        val ok = SdkJson.decodeFromString<ResVerify>("""{ "valid": true, "positioning_enabled": true, "upload_interval_sec": 2 }""")
+        assertEquals(2, ok.uploadIntervalSec)
+        val wrong = SdkJson.decodeFromString<ResVerify>("""{ "valid": true, "positioning_enabled": true, "upload_interval_sec": "2" }""")
+        assertEquals(null, wrong.uploadIntervalSec)
+        assertTrue(wrong.valid)
+        val none = SdkJson.decodeFromString<ResVerify>("""{ "valid": true, "positioning_enabled": true }""")
+        assertEquals(null, none.uploadIntervalSec)
+    }
+
     @Test fun decodeResZoneEventWithTriggers() {
         val json = """
             { "accepted": true, "event_id": "evt_a1b2c3",

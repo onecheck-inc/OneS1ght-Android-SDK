@@ -23,6 +23,12 @@ internal object PositionRate {
     const val MAX_HZ: Int = 100
 }
 
+/** 좌표 전송 간격(초) — verify 가 `upload_interval_sec` 를 줄 때 접는 범위. 주지 않으면 SessionCoordinator 생성자 값(60초). */
+internal object UploadInterval {
+    const val MIN_SEC: Int = 1
+    const val MAX_SEC: Int = 60
+}
+
 /** 서버로 보내는 플랫폼 이름 — verify·좌표·존 이벤트·로그가 같은 값을 써야 콘솔이 한 기기로 묶는다. */
 internal object SdkPlatform {
     const val NAME: String = "Android"
