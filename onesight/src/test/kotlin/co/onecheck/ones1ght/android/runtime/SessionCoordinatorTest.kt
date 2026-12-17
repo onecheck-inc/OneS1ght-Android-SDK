@@ -773,4 +773,55 @@ class SessionCoordinatorTest {
             {"zone_id":"z-2","name":"B","is_active":true,
             "polygon":[[6.0,0.0],[9.0,0.0],[9.0,4.0],[6.0,4.0]]}]}"""
     }
+
+    // MARK: 좌표 전송 간격 — verify 의 upload_interval_sec(데모 키 2초). 없으면 생성자 값(기본 60초) 그대로.
+
+    private fun verifyWith(extra: String) {
+        routes.handler = { path ->
+            when {
+                path.endsWith("/auth/verify") -> json("""{ "valid": true, "tenant_code": "t", "positioning_enabled": true$extra }""")
+                path.contains("/positioning/floors/") -> json(
+                    """{ "floor_id": "F", "building_id": null, "name": "F", "synced_at": "s", "zones": [], "anchors": [] }""",
+                )
+                path.endsWith("/positioning/logs") -> json("""{ "accepted_count": 1 }""")
+                else -> json("""{ "accepted_count": 0 }""")
+            }
+        }
+    }
+
+    @Test fun uploadInterval_serverValueApplied() = runTest {
+        verifyWith(""", "upload_interval_sec": 2""")
+        val c = coordinator()
+        c.prepare()
+        assertEquals(2_000L, c.uploadIntervalMs)
+    }
+
+    @Test fun uploadInterval_missingKeepsDefault() = runTest {
+        verifyWith("")
+        val c = coordinator()
+        c.prepare()
+        assertEquals(60_000L, c.uploadIntervalMs)
+    }
+
+    @Test fun uploadInterval_clamped() = runTest {
+        verifyWith(""", "upload_interval_sec": 0""")
+        val low = coordinator()
+        low.prepare()
+        assertEquals(1_000L, low.uploadIntervalMs)
+
+        verifyWith(""", "upload_interval_sec": 999""")
+        val high = coordinator()
+        high.prepare()
+        assertEquals(60_000L, high.uploadIntervalMs)
+    }
+
+    // 2초를 받으면 임계값(1000건)에 못 미쳐도 2초 타이머로 보낸다 — 콘솔 「실시간 위치」 점이 몇 초 안에 따라오는 근거.
+    @Test fun uploadInterval_timerFlushesAfter2s() = runTest {
+        verifyWith(""", "upload_interval_sec": 2""")
+        val c = makeStarted(flushThreshold = 1_000)
+        provider.simulatePosition(Coordinates(1.0, 2.0, 0.0), "F", BASE_MS)
+        advanceTimeBy(2_100)
+        eventually(message = "2초 타이머 전송 없음") { routes.count("/positioning/logs") >= 1 }
+        c.stop()
+    }
 }
