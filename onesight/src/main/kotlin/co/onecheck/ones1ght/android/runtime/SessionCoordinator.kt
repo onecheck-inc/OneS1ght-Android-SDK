@@ -33,6 +33,7 @@ package co.onecheck.ones1ght.android.runtime
 import co.onecheck.ones1ght.android.FloorSession
 import co.onecheck.ones1ght.android.SdkError
 import co.onecheck.ones1ght.android.internal.Iso8601
+import co.onecheck.ones1ght.android.model.BleAnchorFloor
 import co.onecheck.ones1ght.android.model.Building
 import co.onecheck.ones1ght.android.model.ConfigChange
 import co.onecheck.ones1ght.android.model.Coordinates
@@ -164,6 +165,13 @@ internal class SessionCoordinator(
      * false 로 돌아온다: 그건 재시도로 해결될 문제가 아니다.
      */
     var keyResolutionFailed: Boolean = false
+        private set
+
+    /**
+     * 콘솔에 등록된 고정 BLE 기기 목록(건물·층별) — UWB 를 못 쓰는 기기가 층을 찾는 재료다.
+     * null = 아직 못 받음(다음 begin 이 다시 받는다) · 빈 목록 = 등록된 기기 없음(이 경로가 없는 옛 서버 포함).
+     */
+    var bleAnchorFloors: List<BleAnchorFloor>? = null
         private set
 
     /** 전송 대기 좌표 수. */
@@ -316,7 +324,26 @@ internal class SessionCoordinator(
                 report(SdkInfoCode.RATE_APPLIED, "upload=${n}s", message = SdkLocalized.t("coord.uploadIntervalApplied", n))
             }
         }
+        // 등록된 고정 BLE 기기 목록 — 못 받아도 초기화는 통과한다.
+        loadBleAnchorsIfNeeded()
         isPrepared = true
+    }
+
+    /**
+     * 등록된 고정 BLE 기기 목록을 받는다 — 한 번 받았으면 다시 받지 않는다. **초기화를 막지 않는다.**
+     * 못 받으면 null 로 남겨 다음 begin 이 다시 받게 한다.
+     */
+    suspend fun loadBleAnchorsIfNeeded() {
+        if (bleAnchorFloors != null) return
+        try {
+            bleAnchorFloors = api.bleAnchors().floors
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiError.NotFound) {
+            bleAnchorFloors = emptyList() // 이 경로가 없는 옛 서버 — 등록된 기기가 없는 것과 같다
+        } catch (e: Exception) {
+            log(LogLevel.WARN, "ble anchors unavailable: ${e::class.simpleName}")
+        }
     }
 
     /**

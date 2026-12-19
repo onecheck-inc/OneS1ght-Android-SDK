@@ -125,6 +125,9 @@ public object OneS1ght {
      * **initialize() 다음에 읽는다.** 칩 조회에는 앱 Context 가 필요한데, SDK 가 그것을 받는 곳은
      * initialize(또는 requestPermission(activity)) 뿐이다. 그 전에 읽으면 판단할 수 없어
      * [DeviceAvailability.DEVICE_NOT_SUPPORTED] 이고 onDebugLog 에 WARN 이 한 번 남는다.
+     *
+     * ⚠️ **UWB 측위 기준의 답이다.** [DeviceAvailability.AVAILABLE] 이 아니어도(Android 17 미만 · UWB 칩 없음) 콘솔에
+     * 등록된 고정 BLE 기기가 있으면 `FloorSession.begin()` 은 BLE 로 측위한다 — 이 값만 보고 측위를 막지 말 것.
      */
     @JvmStatic
     public val deviceAvailability: DeviceAvailability
@@ -169,7 +172,8 @@ public object OneS1ght {
      * 한 번에 확인하고 **필요하면 시스템 창을 띄워** 요청한다. 대략 위치만 허용(정밀 거부)이나 근처 기기(BLE) 거부는 DENIED 다.
      * (iOS `requestPermission()` 과 같은 이름 — 확인만 하는 함수가 아니라는 것이 이름에 드러나야 한다.)
      *
-     * - 이 기기에서 측위가 불가하면 팝업 없이 [PermissionStatus.UNSUPPORTED].
+     * - 이 기기에서 UWB 측위가 불가하면(Android 17 미만 · UWB 칩 없음) 팝업 없이 [PermissionStatus.UNSUPPORTED].
+     *   이런 기기에서 BLE 로 측위하려면 위치 · 근처 기기(Bluetooth) 권한을 앱이 직접 받은 뒤 `begin()` 을 부른다.
      * - 이미 셋 다 허용돼 있으면 팝업 없이 [PermissionStatus.AUTHORIZED].
      * - 아니면 시스템 팝업을 띄운다. 30초 안에 답이 없으면 보수적으로 [PermissionStatus.DENIED].
      *

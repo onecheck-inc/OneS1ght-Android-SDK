@@ -1,0 +1,528 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
+package co.onecheck.ones1ght.android.ble
+
+import co.onecheck.ones1ght.android.model.BleAnchor
+import co.onecheck.ones1ght.android.model.BleAnchorFloor
+import co.onecheck.ones1ght.android.model.Coordinates
+import co.onecheck.ones1ght.android.model.ResRadioMap
+import co.onecheck.ones1ght.android.model.ZoneEventStatus
+import co.onecheck.ones1ght.android.network.ApiError
+import co.onecheck.ones1ght.android.positioning.PositioningProvider
+import co.onecheck.ones1ght.android.positioning.PositioningProviderDelegate
+import co.onecheck.ones1ght.android.runtime.SdkErrorCode
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import kotlin.math.hypot
+
+/**
+ * 스캔 → 등록 기기 가림 → 층 고름 → `onFloorDetected` 까지, 그리고 전파지도가 있는 층에서는 `onPosition` 까지
+ * 한 줄로 본다. 스캐너·움직임·서버는 가짜, 시계는 가상 시간. 값은 전부 지어낸 것이다.
+ */
+class BleFloorProviderTest {
+
+    private class FakeScanner(private val clock: () -> Long) : BleScanner {
+        var result = BleScanner.Start.OK
+        var onAdvert: ((BleAdvert) -> Unit)? = null
+        var onFailed: ((Int) -> Unit)? = null
+        var starts = 0
+        var stops = 0
+
+        override fun start(onAdvert: (BleAdvert) -> Unit, onFailed: (errorCode: Int) -> Unit): BleScanner.Start {
+            starts += 1
+            if (result == BleScanner.Start.OK) {
+                this.onAdvert = onAdvert
+                this.onFailed = onFailed
+            }
+            return result
+        }
+
+        override fun stop() {
+            stops += 1
+            onAdvert = null
+            onFailed = null
+        }
+
+        fun hear(address: String, rssi: Int = -40) = onAdvert?.invoke(BleAdvert(address, null, emptyList(), rssi, clock()))
+    }
+
+    private class Recorder : PositioningProviderDelegate {
+        val floors = ArrayList<String?>()
+        val reports = ArrayList<Pair<SdkErrorCode, String>>()
+        val stops = ArrayList<Boolean>()
+        val fixes = ArrayList<Coordinates>()
+        val fixFloors = HashSet<String?>()
+        val fixTimes = HashSet<Long>()
+        val positions: Int get() = fixes.size
+
+        override fun onPosition(provider: PositioningProvider, coordinates: Coordinates, floorId: String?, atMs: Long) {
+            fixes.add(coordinates)
+            fixFloors.add(floorId)
+            fixTimes.add(atMs)
+        }
+
+        override fun onZone(provider: PositioningProvider, zoneId: String, status: ZoneEventStatus, floorId: String?, atMs: Long) {}
+
+        override fun onFloorDetected(provider: PositioningProvider, floorId: String?) {
+            floors.add(floorId)
+        }
+
+        override fun onReport(provider: PositioningProvider, code: SdkErrorCode, context: String) {
+            reports.add(code to context)
+        }
+
+        override fun onStoppedUnexpectedly(provider: PositioningProvider, retryable: Boolean, context: String) {
+            stops.add(retryable)
+        }
+    }
+
+    private val scheduler = TestCoroutineScheduler()
+    private val scanner = FakeScanner { scheduler.currentTime }
+    private val recorder = Recorder()
+    private val logs = ArrayList<String>()
+
+    private val twoFloors = listOf(
+        BleAnchorFloor("b-1", "3", listOf(BleAnchor(1, "A", "02:00:00:00:03:01"), BleAnchor(2, "B", "02:00:00:00:03:02"))),
+        BleAnchorFloor("b-1", "4", listOf(BleAnchor(3, "C", "02:00:00:00:04:01"))),
+    )
+
+    private fun provider(anchors: List<BleAnchorFloor> = twoFloors) =
+        BleFloorProvider({ anchors }, scanner, StandardTestDispatcher(scheduler), nowMs = { scheduler.currentTime }).also {
+            it.delegate = recorder
+            it.logSink = { _, line -> logs.add(line) }
+        }
+
+    /** 0.5초씩 흘리며 그때마다 [address] 가 들리게 한다. */
+    private fun hearFor(ms: Long, address: String?, rssi: Int = -40) {
+        var left = ms
+        while (left > 0) {
+            if (address != null) scanner.hear(address, rssi)
+            scheduler.advanceTimeBy(500)
+            scheduler.runCurrent()
+            left -= 500
+        }
+    }
+
+    @Test fun reportsTheFloorWhoseDevicesAreHeard() {
+        val p = provider()
+        p.start()
+        assertTrue(p.isRunning)
+        assertEquals(1, scanner.starts)
+
+        hearFor(1_000, "02:00:00:00:03:01")
+
+        assertEquals(listOf<String?>("3"), recorder.floors)
+        assertEquals("3", p.detectedFloor?.floorId)
+        assertEquals("전파지도를 받을 길이 없으면 층까지만 찾는다", 0, recorder.positions)
+        assertTrue(recorder.reports.isEmpty())
+        assertEquals("시작 한 줄 + 층 한 줄", 2, logs.size)
+    }
+
+    @Test fun unregisteredDevicesNeverDecideAFloor_andE3007IsReportedOnce() {
+        val p = provider()
+        p.start()
+
+        hearFor(19_500, "02:00:00:00:99:99")
+        assertTrue(recorder.reports.isEmpty())
+        hearFor(20_000, "02:00:00:00:99:99")
+
+        assertTrue(recorder.floors.isEmpty())
+        assertEquals(listOf(SdkErrorCode.FLOOR_NOT_DETECTED), recorder.reports.map { it.first })
+        assertTrue(recorder.reports.single().second.contains("heard=0"))
+        assertTrue("못 찾아도 스캔은 이어 간다", p.isRunning)
+    }
+
+    @Test fun movingToAnotherFloorReportsTheNewOne() {
+        val p = provider()
+        p.start()
+        hearFor(1_000, "02:00:00:00:03:01")
+        hearFor(5_000, "02:00:00:00:04:01")
+
+        assertEquals(listOf<String?>("3", "4"), recorder.floors)
+    }
+
+    @Test fun silenceFor20sLosesTheFloor() {
+        val p = provider()
+        p.start()
+        hearFor(1_000, "02:00:00:00:03:01")
+        hearFor(21_000, null)
+
+        assertEquals(listOf("3", null), recorder.floors)
+        assertNull(p.detectedFloor)
+    }
+
+    @Test fun stopReleasesTheScannerAndClearsTheFloor() {
+        val p = provider()
+        p.start()
+        hearFor(1_000, "02:00:00:00:03:01")
+        p.stop()
+
+        assertFalse(p.isRunning)
+        assertEquals(1, scanner.stops)
+        assertEquals(listOf("3", null), recorder.floors)
+
+        hearFor(3_000, "02:00:00:00:03:01") // 멈춘 뒤에는 아무것도 올리지 않는다
+        assertEquals(2, recorder.floors.size)
+
+        p.start() // 다시 켜면 처음부터 다시 찾는다
+        hearFor(1_000, "02:00:00:00:04:01")
+        assertEquals(listOf("3", null, "4"), recorder.floors)
+    }
+
+    @Test fun startFailuresMapToExistingCodes_withoutRetry() {
+        for ((result, code) in listOf(
+            BleScanner.Start.BLUETOOTH_OFF to SdkErrorCode.BLUETOOTH_OFF,
+            BleScanner.Start.PERMISSION_DENIED to SdkErrorCode.PERMISSION_DENIED,
+            BleScanner.Start.UNSUPPORTED to SdkErrorCode.DEVICE_NOT_SUPPORTED,
+            BleScanner.Start.LOCATION_OFF to SdkErrorCode.LOCATION_OFF,
+        )) {
+            recorder.reports.clear()
+            recorder.stops.clear()
+            scanner.result = result
+            val p = provider()
+            p.start()
+
+            assertFalse(p.isRunning)
+            assertEquals(listOf(code), recorder.reports.map { it.first })
+            assertEquals("사람이 풀어야 하는 실패 — 다시 켜 보지 않는다", listOf(false), recorder.stops)
+        }
+    }
+
+    @Test fun noRegisteredDevices_stopsWithoutScanning() {
+        val p = provider(listOf(BleAnchorFloor("b-1", "3", emptyList()), BleAnchorFloor("", "4", listOf(BleAnchor(1, "A", null)))))
+        p.start()
+
+        assertFalse(p.isRunning)
+        assertEquals(0, scanner.starts)
+        assertEquals(listOf(SdkErrorCode.FLOOR_NOT_DETECTED), recorder.reports.map { it.first })
+        assertEquals(listOf(false), recorder.stops)
+    }
+
+    @Test fun scanFailureWhileRunning_isReportedAsRetryable() {
+        val p = provider()
+        p.start()
+        hearFor(1_000, "02:00:00:00:03:01")
+        scanner.onFailed?.invoke(2)
+
+        assertFalse(p.isRunning)
+        assertEquals(listOf("3", null), recorder.floors)
+        assertEquals(listOf(true), recorder.stops)
+    }
+
+    @Test fun unknownSignalStrengthIsIgnored() {
+        val p = provider()
+        p.start()
+        hearFor(3_000, "02:00:00:00:03:01", rssi = 127)
+
+        assertTrue(recorder.floors.isEmpty())
+    }
+
+    // MARK: - 좌표 (전파지도가 있는 층)
+
+    private val fetches = ArrayList<Pair<String, String>>()
+    private val motions = ArrayList<FakeMotion>()
+    private var mapAnswer: () -> ResRadioMap? = { RadioMapFixture.response() }
+    private var failMotionStart = false
+
+    /** 3층에는 전파지도가 있고([RadioMapFixture]) 4층에는 기기만 있다. */
+    private fun positioningProvider() =
+        BleFloorProvider(
+            { listOf(RadioMapFixture.floor(), BleAnchorFloor("b-1", "4", listOf(BleAnchor(3, "C", "02:00:00:00:04:01")))) },
+            scanner,
+            StandardTestDispatcher(scheduler),
+            nowMs = { scheduler.currentTime },
+            radioMap = { buildingId, floorId ->
+                fetches.add(buildingId to floorId)
+                mapAnswer()
+            },
+            motion = { FakeMotion().also { motions.add(it); it.failOnStart = failMotionStart } },
+            wallClockMs = { WALL_CLOCK_BASE + scheduler.currentTime },
+        ).also {
+            it.delegate = recorder
+            it.logSink = { _, line -> logs.add(line) }
+        }
+
+    /** 0.1초씩 흘리며 0.2초마다 칸 좌표 ([x], [y]) 자리의 세기를 네 기기에서 들려 준다. */
+    private fun standAt(x: Double, y: Double, ms: Long) {
+        var left = ms
+        var n = 0
+        while (left > 0) {
+            if (n % 2 == 0) for (d in RadioMapFixture.devices) scanner.hear(d.mac, RadioMapFixture.rssiAt(d, x, y))
+            scheduler.advanceTimeBy(100)
+            scheduler.runCurrent()
+            left -= 100
+            n += 1
+        }
+    }
+
+    private fun silence(ms: Long) = hearFor(ms, null)
+
+    @Test fun floorWithARadioMap_emitsFloorPlanCoordinates() {
+        val p = positioningProvider()
+        p.start()
+        standAt(6.5, 1.5, 25_000)
+
+        assertEquals(listOf<String?>("3"), recorder.floors)
+        assertEquals("전파지도는 층을 잡은 뒤 한 번만 받는다", listOf("b-1" to "3"), fetches)
+        assertTrue(p.isPositioning)
+        assertEquals(1, motions.single().starts)
+        assertEquals("도면 위쪽의 나침반 값을 넘긴다", 90.0, motions.single().compassOffsetDeg!!, 1e-9)
+
+        val last = recorder.fixes.last()
+        val error = hypot(last.x - (6.5 + RadioMapFixture.OFFSET_X), last.y - (1.5 + RadioMapFixture.OFFSET_Y))
+        assertTrue("들려 준 자리에서 ${"%.2f".format(error)} m 떨어진 좌표가 나왔다", error < 1.0)
+        assertEquals(0.0, last.z, 0.0)
+        assertEquals("좌표에는 잡은 층이 붙는다", setOf<String?>("3"), recorder.fixFloors)
+        assertTrue("좌표 시각은 벽시계다", recorder.fixTimes.all { it > WALL_CLOCK_BASE })
+        assertEquals("들리는 동안에는 스캔을 다시 걸지 않는다", 1, scanner.starts)
+        assertTrue(recorder.reports.isEmpty())
+    }
+
+    @Test fun floorWithoutARadioMap_reportsTheFloorOnly() {
+        mapAnswer = { ResRadioMap(buildingId = "b-1", floorId = "3", hasMap = false) }
+        val p = positioningProvider()
+        p.start()
+        standAt(6.5, 1.5, 30_000)
+
+        assertEquals(listOf<String?>("3"), recorder.floors)
+        assertEquals(0, recorder.positions)
+        assertFalse(p.isPositioning)
+        assertTrue(motions.isEmpty())
+        assertEquals("없다고 답한 층은 다시 묻지 않는다", 1, fetches.size)
+        assertEquals("사유를 한 줄 남긴다", 1, logs.count { it.contains("no map") })
+        assertEquals("코드로도 한 번 남긴다", listOf(SdkErrorCode.RADIO_MAP_UNAVAILABLE to "floor=3 reason=no map"), recorder.reports)
+        assertTrue("세션은 닫지 않는다 — 층은 계속 알린다", p.isRunning && recorder.stops.isEmpty())
+    }
+
+    @Test fun floorWithoutARadioMap_isReportedOnce_evenWhenTheFloorIsFoundAgain() {
+        mapAnswer = { ResRadioMap(buildingId = "b-1", floorId = "3", hasMap = false) }
+        val p = positioningProvider()
+        p.start()
+        standAt(6.5, 1.5, 5_000)
+        silence(21_000) // 층을 잃는다
+        standAt(6.5, 1.5, 5_000) // 다시 잡는다
+
+        assertEquals(listOf("3", null, "3"), recorder.floors)
+        assertEquals("같은 층을 다시 잡아도 또 남기지 않는다", listOf(SdkErrorCode.RADIO_MAP_UNAVAILABLE), recorder.reports.map { it.first })
+        assertEquals(1, fetches.size)
+        assertTrue(p.isRunning)
+    }
+
+    @Test fun unusableRadioMap_isReportedWithItsReason() {
+        mapAnswer = { RadioMapFixture.response().copy(sparse = true) }
+        val p = positioningProvider()
+        p.start()
+        standAt(6.5, 1.5, 5_000)
+
+        assertEquals(listOf(SdkErrorCode.RADIO_MAP_UNAVAILABLE to "floor=3 reason=sparse map"), recorder.reports)
+        assertEquals(0, recorder.positions)
+        assertEquals(listOf<String?>("3"), recorder.floors)
+    }
+
+    // MARK: - 방어 (계산이 깨져도 앱으로 번지지 않는다)
+
+    @Test fun calculationThatThrows_turnsOffCoordinatesOnly_andKeepsTheFloor() {
+        val p = positioningProvider()
+        p.start()
+        standAt(6.5, 1.5, 10_000)
+        val before = recorder.positions
+        assertTrue(before > 0)
+
+        motions.single().failOnDrain = true // 다음 계산부터 예외가 난다
+        standAt(6.5, 1.5, 3_000)
+
+        assertFalse("좌표 계산만 끈다", p.isPositioning)
+        assertTrue("스캔과 층은 그대로다", p.isRunning)
+        assertEquals(listOf<String?>("3"), recorder.floors)
+        assertEquals(before, recorder.positions)
+        assertEquals(listOf(SdkErrorCode.RADIO_MAP_UNAVAILABLE to "floor=3 reason=calc IllegalStateException"), recorder.reports)
+        assertTrue("세션을 닫지 않는다", recorder.stops.isEmpty())
+        assertEquals("움직임 입력은 끈다", 1, motions.single().stops)
+
+        silence(21_000)
+        standAt(6.5, 1.5, 5_000)
+        assertEquals(listOf("3", null, "3"), recorder.floors)
+        assertEquals("같은 층을 다시 잡아도 계산을 다시 걸지 않는다", 1, motions.size)
+        assertEquals(1, recorder.reports.size)
+    }
+
+    @Test fun motionInputThatCannotStart_reportsTheFloorOnly() {
+        failMotionStart = true
+        val p = positioningProvider()
+        p.start()
+        standAt(6.5, 1.5, 5_000)
+
+        assertFalse(p.isPositioning)
+        assertTrue(p.isRunning)
+        assertEquals(listOf<String?>("3"), recorder.floors)
+        assertEquals(0, recorder.positions)
+        assertEquals(listOf(SdkErrorCode.RADIO_MAP_UNAVAILABLE to "floor=3 reason=start IllegalStateException"), recorder.reports)
+        assertEquals("켜다 만 움직임 입력을 끈다", 1, motions.single().stops)
+    }
+
+    @Test fun nonFiniteCoordinates_areNeverEmitted() {
+        mapAnswer = { RadioMapFixture.response().copy(offsetX = Double.NaN) } // 계산 결과가 숫자가 아니게 만든다
+        val p = positioningProvider()
+        p.start()
+        standAt(6.5, 1.5, 10_000)
+
+        assertEquals("숫자가 아닌 좌표는 한 건도 나가지 않는다", 0, recorder.positions)
+        assertFalse(p.isPositioning)
+        assertTrue("층은 계속 알린다", p.isRunning)
+        assertEquals(listOf<String?>("3"), recorder.floors)
+        assertEquals(listOf(SdkErrorCode.RADIO_MAP_UNAVAILABLE to "floor=3 reason=calc non-finite"), recorder.reports)
+    }
+
+    @Test fun nonFiniteStepFromTheSensor_doesNotStopOrCorruptTheCoordinates() {
+        val p = positioningProvider()
+        p.start()
+        standAt(6.5, 1.5, 10_000)
+        val before = recorder.positions
+
+        motions.single().step(scheduler.currentTime, Double.NaN, 270.0) // 센서가 숫자가 아닌 걸음을 줬다
+        standAt(6.5, 1.5, 3_000)
+
+        assertTrue("계산은 계속 돈다", p.isPositioning && recorder.positions > before)
+        assertTrue(recorder.fixes.all { it.x.isFinite() && it.y.isFinite() })
+        assertTrue(recorder.reports.isEmpty())
+    }
+
+    @Test fun noSession_reportsTheFloorOnly() {
+        mapAnswer = { null }
+        val p = positioningProvider()
+        p.start()
+        standAt(6.5, 1.5, 5_000)
+
+        assertEquals(listOf<String?>("3"), recorder.floors)
+        assertEquals(0, recorder.positions)
+        assertFalse(p.isPositioning)
+    }
+
+    @Test fun losingTheFloor_stopsPositioning_andFindingItAgainReusesTheMap() {
+        val p = positioningProvider()
+        p.start()
+        standAt(6.5, 1.5, 10_000)
+        assertTrue(recorder.positions > 0)
+
+        silence(21_000)
+        assertEquals(listOf("3", null), recorder.floors)
+        assertFalse(p.isPositioning)
+        assertEquals(1, motions.single().stops)
+        assertEquals("한동안 안 들리면 스캔을 한 번 다시 건다", 2, scanner.starts)
+        val before = recorder.positions
+        silence(3_000)
+        assertEquals("층을 잃은 뒤에는 좌표를 내지 않는다", before, recorder.positions)
+
+        standAt(6.5, 1.5, 10_000)
+        assertEquals(listOf("3", null, "3"), recorder.floors)
+        assertTrue(recorder.positions > before)
+        assertEquals("받아 둔 전파지도를 다시 쓴다", 1, fetches.size)
+        assertEquals("계산은 새로 시작한다", 2, motions.size)
+    }
+
+    @Test fun floorWithoutMapAfterOneWithMap_stopsPositioning() {
+        val p = positioningProvider()
+        mapAnswer = { RadioMapFixture.response() }
+        p.start()
+        standAt(6.5, 1.5, 5_000)
+        assertTrue(p.isPositioning)
+
+        mapAnswer = { ResRadioMap(hasMap = false) }
+        hearFor(5_000, "02:00:00:00:04:01")
+
+        assertEquals(listOf<String?>("3", "4"), recorder.floors)
+        assertFalse("전파지도가 없는 층으로 옮기면 좌표를 멈춘다", p.isPositioning)
+        assertEquals(listOf("b-1" to "3", "b-1" to "4"), fetches)
+        assertEquals(setOf<String?>("3"), recorder.fixFloors)
+    }
+
+    @Test fun mapFetchFailure_isRetriedWhileTheFloorIsHeld() {
+        var calls = 0
+        mapAnswer = {
+            calls += 1
+            if (calls == 1) throw ApiError.Network(IOException("down")) else RadioMapFixture.response()
+        }
+        val p = positioningProvider()
+        p.start()
+        standAt(6.5, 1.5, 5_000)
+        assertEquals(1, fetches.size)
+        assertEquals(0, recorder.positions)
+
+        standAt(6.5, 1.5, 15_000)
+        assertEquals("잠시 뒤 한 번 더 받는다", 2, fetches.size)
+        assertTrue(p.isPositioning)
+        assertTrue(recorder.positions > 0)
+    }
+
+    @Test fun mapNotFound_isNotRetried() {
+        mapAnswer = { throw ApiError.NotFound("Not Found") }
+        val p = positioningProvider()
+        p.start()
+        standAt(6.5, 1.5, 30_000)
+
+        assertEquals("이 경로가 없는 옛 서버 — 다시 물어도 같다", 1, fetches.size)
+        assertEquals(0, recorder.positions)
+        assertEquals(listOf<String?>("3"), recorder.floors)
+        assertEquals(1, logs.count { it.contains("NotFound") })
+    }
+
+    @Test fun pause_keepsComputingButEmitsNothing() {
+        val p = positioningProvider()
+        p.start()
+        standAt(6.5, 1.5, 10_000)
+        val before = recorder.positions
+        assertTrue(before > 0)
+
+        p.pause()
+        standAt(6.5, 1.5, 3_000)
+        assertEquals(before, recorder.positions)
+        assertTrue("계산은 계속 돈다", p.isPositioning)
+
+        p.resume()
+        standAt(6.5, 1.5, 1_000)
+        assertTrue(recorder.positions > before)
+    }
+
+    @Test fun stop_endsPositioning_andStartingAgainFetchesTheMapAgain() {
+        val p = positioningProvider()
+        p.start()
+        standAt(6.5, 1.5, 10_000)
+        p.stop()
+
+        assertFalse(p.isPositioning)
+        assertEquals(1, motions.single().stops)
+        val before = recorder.positions
+        standAt(6.5, 1.5, 3_000)
+        assertEquals(before, recorder.positions)
+
+        p.start()
+        standAt(6.5, 1.5, 10_000)
+        assertEquals(2, fetches.size)
+        assertTrue(recorder.positions > before)
+    }
+
+    @Test fun scanThatCannotBeRestarted_stopsLikeAFailedStart() {
+        val p = positioningProvider()
+        p.start()
+        standAt(6.5, 1.5, 10_000)
+
+        scanner.result = BleScanner.Start.BLUETOOTH_OFF // 그 사이 Bluetooth 가 꺼졌다
+        silence(6_000)
+
+        assertFalse(p.isRunning)
+        assertFalse(p.isPositioning)
+        assertEquals(listOf(SdkErrorCode.BLUETOOTH_OFF), recorder.reports.map { it.first })
+        assertEquals(listOf(false), recorder.stops)
+        assertEquals(listOf("3", null), recorder.floors)
+    }
+
+    private companion object {
+        const val WALL_CLOCK_BASE = 1_700_000_000_000L
+    }
+}

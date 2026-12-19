@@ -33,12 +33,12 @@ class SnippetsTest {
         private val repoRoot = File(System.getProperty("user.dir")!!).parentFile
         private val snippetFile = File(repoRoot, "Snippets/android.json")
 
-        // 사양서 §7 — SdkErrorCode 27개(E1005·E1006·E3005 는 폐기돼 재사용하지 않는다).
+        // 사양서 §7 의 27개 + Android BLE 측위 2개(E2005·E3010). E1005·E1006·E3005 는 폐기돼 재사용하지 않는다.
         // SdkErrorCode enum 이 생기면 그 값으로 교체할 것.
         private val KNOWN_ERROR_CODES = setOf(
             "E1001", "E1002", "E1003", "E1004", "E1007",
-            "E2001", "E2002", "E2003", "E2004",
-            "E3001", "E3002", "E3003", "E3004", "E3006", "E3007", "E3008", "E3009",
+            "E2001", "E2002", "E2003", "E2004", "E2005",
+            "E3001", "E3002", "E3003", "E3004", "E3006", "E3007", "E3008", "E3009", "E3010",
             "E4001", "E4002", "E4003", "E4004",
             "E5001", "E5002", "E5003", "E5004", "E5005", "E5006",
         )

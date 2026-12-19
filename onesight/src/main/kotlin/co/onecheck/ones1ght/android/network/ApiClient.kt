@@ -2,7 +2,7 @@ package co.onecheck.ones1ght.android.network
 
 //
 //  ApiClient.kt
-//  서버 통신 — OkHttp 경량 클라이언트 — verify·config·존 이벤트·좌표·프로필 4종·로그 = 9종
+//  서버 통신 — OkHttp 경량 클라이언트 — verify·config·존 이벤트·좌표·프로필 4종·로그·BLE 기기 목록·BLE 전파지도 = 11종
 //
 //  · 모든 요청: X-SDK-Key 헤더 + JSON. JWT/토큰 교환 없음 (사양서 §2)
 //  · 상태코드 → 타입화 에러([ApiError], 에러 본문 {detail} 파싱)
@@ -18,10 +18,12 @@ import co.onecheck.ones1ght.android.model.ReqProfile
 import co.onecheck.ones1ght.android.model.ReqSdkLogs
 import co.onecheck.ones1ght.android.model.ReqVerify
 import co.onecheck.ones1ght.android.model.ReqZoneEvent
+import co.onecheck.ones1ght.android.model.ResBleAnchors
 import co.onecheck.ones1ght.android.model.ResPositionBulk
 import co.onecheck.ones1ght.android.model.ResProfile
 import co.onecheck.ones1ght.android.model.ResProfileCreate
 import co.onecheck.ones1ght.android.model.ResProfileDelete
+import co.onecheck.ones1ght.android.model.ResRadioMap
 import co.onecheck.ones1ght.android.model.ResSdkConfig
 import co.onecheck.ones1ght.android.model.ResSdkLogs
 import co.onecheck.ones1ght.android.model.ResVerify
@@ -64,7 +66,7 @@ private fun defaultHttp(): OkHttpClient =
         .build()
 
 /**
- * 서버 통신 클라이언트 — 콘솔 SDK API 9종. **SDK 내부 전용이다.**
+ * 서버 통신 클라이언트 — 콘솔 SDK API 11종. **SDK 내부 전용이다.**
  *
  * 0.0.6 까지는 생성자·[key]·[base] 가 공개(`apiKey`·`baseUrl`)였다(감사 SF-C1 · iOS K4 — iOS 0.1.24 도 같았다).
  * 엔드포인트는 이미 전부 internal 이라 고객이 이 객체로 할 수 있는 일이 없었다. 타입 이름만 남긴 것은 옛
@@ -102,7 +104,7 @@ public class ApiClient private constructor(
             ApiClient(apiKey, baseUrl, http)
     }
 
-    // MARK: - 엔드포인트 9종
+    // MARK: - 엔드포인트 11종
 
     /** POST /auth/verify — 키 검증 + 클라 등록(초기화 1회). */
     internal suspend fun verify(req: ReqVerify): ResVerify = post("/auth/verify", req)
@@ -139,6 +141,19 @@ public class ApiClient private constructor(
      * 설계돼 있어(레벨 정규화·2000자 절단·시각 결측 보정) 실패해도 앱 동작에는 영향이 없다.
      */
     internal suspend fun sendLogs(req: ReqSdkLogs): ResSdkLogs = post("/logs", req)
+
+    /**
+     * GET /positioning/ble-anchors — 이 키의 고객사가 등록한 고정 BLE 기기 목록(건물·층별). 초기화 때 한 번 받는다.
+     * 이 경로가 없는 옛 서버는 404([ApiError.NotFound]) 다.
+     */
+    internal suspend fun bleAnchors(): ResBleAnchors = get("/positioning/ble-anchors")
+
+    /**
+     * GET /positioning/buildings/{buildingId}/floor/{floorId}/radio-map — 한 층의 BLE 전파지도. 층을 잡은 뒤 한 번 받는다.
+     * 전파지도가 없는 층은 200 에 `has_map=false` 로 온다. 이 경로가 없는 옛 서버나 이 키가 볼 수 없는 층은 404 다.
+     */
+    internal suspend fun radioMap(buildingId: String, floorId: String): ResRadioMap =
+        get("/positioning/buildings/${pathSegment(buildingId)}/floor/${pathSegment(floorId)}/radio-map")
 
     // MARK: - 내부 공통
 

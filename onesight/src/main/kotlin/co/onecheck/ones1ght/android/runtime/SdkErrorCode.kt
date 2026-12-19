@@ -52,7 +52,7 @@ public interface SdkCode {
 }
 
 /**
- * SDK 가 남기는 에러의 식별 코드 — 27개.
+ * SDK 가 남기는 에러의 식별 코드 — 29개.
  *
  * ⚠️ E1005·E1006·E3005 는 결번이다(각각 0.1.17 까지의 키 폴백 코드, v0.1.15 이전 "도면
  * 없는 층" 코드) — 과거 로그의 의미가 바뀌면 안 되므로 번호를 재사용하지 않는다.
@@ -101,6 +101,13 @@ public enum class SdkErrorCode(
      * (`powered off`)로만 가른다.
      */
     BLUETOOTH_OFF("E2004", SdkLogLevel.WARN, "Bluetooth 꺼짐"),
+
+    /**
+     * 기기의 위치 서비스(빠른 설정의 「위치」)가 **꺼져 있다**(권한은 허용). Android 는 위치가 꺼져 있으면 BLE 스캔
+     * 결과를 앱에 주지 않는다 — 그대로 두면 20초 뒤 층 미탐지(E3007)로만 보여 원인을 알 수 없다. 켜면 풀린다.
+     * Bluetooth 꺼짐(E2004)과 같은 이유로 권한 거부(E2003)와 코드를 나눴다. BLE 로 층·좌표를 찾을 때만 난다.
+     */
+    LOCATION_OFF("E2005", SdkLogLevel.WARN, "위치 서비스 꺼짐"),
 
     // 3xxx — 공간·설정
 
@@ -152,6 +159,12 @@ public enum class SdkErrorCode(
 
     /** 엔진이 준 영역 이름에 대응하는 콘솔 존이 없다 — 그 영역의 진출입이 서버로 가지 않는다. */
     ZONE_MAPPING_FAILED("E3009", SdkLogLevel.WARN, "영역 이름에 맞는 콘솔 존 없음"),
+
+    /**
+     * 층은 BLE 로 잡았는데 그 층의 BLE 전파지도가 없거나 쓸 수 없다 — 좌표는 나오지 않고 층만 알린다.
+     * 고장이 아니다(아직 전파지도를 만들지 않은 층일 수 있다). 사유는 문맥의 `reason` 에 실린다.
+     */
+    RADIO_MAP_UNAVAILABLE("E3010", SdkLogLevel.WARN, "층에 BLE 전파지도 없음"),
 
     // 4xxx — 측위
 

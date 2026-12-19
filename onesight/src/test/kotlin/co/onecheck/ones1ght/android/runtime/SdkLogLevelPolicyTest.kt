@@ -40,6 +40,8 @@ class SdkLogLevelPolicyTest {
             SdkErrorCode.POSITIONING_DISABLED, // 테넌트가 일부러 꺼 둔 설정
             SdkErrorCode.PERMISSION_DENIED, // 설정에서 풀 수 있다
             SdkErrorCode.BLUETOOTH_OFF, // 꺼 둔 것 — 켜면 풀린다
+            SdkErrorCode.LOCATION_OFF, // 꺼 둔 것 — 켜면 풀린다
+            SdkErrorCode.RADIO_MAP_UNAVAILABLE, // 아직 전파지도를 만들지 않은 층일 수 있다 — 층은 그대로 알린다
             SdkErrorCode.FLOOR_NOT_SET, // BLE 흐름에서는 정상 경로
             SdkErrorCode.LOCATORS_MISSING, // 아직 설치 전인 층일 수 있다
             SdkErrorCode.SESSION_ID_MISSING,
@@ -76,8 +78,10 @@ class SdkLogLevelPolicyTest {
         val known = setOf(
             SdkErrorCode.OS_VERSION_TOO_LOW, SdkErrorCode.DEVICE_NOT_SUPPORTED,
             SdkErrorCode.POSITIONING_DISABLED, SdkErrorCode.PERMISSION_DENIED, SdkErrorCode.BLUETOOTH_OFF,
+            SdkErrorCode.LOCATION_OFF,
             SdkErrorCode.FLOOR_NOT_SET, SdkErrorCode.LOCATORS_MISSING, SdkErrorCode.SESSION_ID_MISSING, SdkErrorCode.ZONES_EMPTY,
             SdkErrorCode.NO_POSITION_FIX, SdkErrorCode.FLOOR_NOT_DETECTED, SdkErrorCode.ZONE_MAPPING_FAILED,
+            SdkErrorCode.RADIO_MAP_UNAVAILABLE,
             SdkErrorCode.AREA_JUDGE_FAILED, SdkErrorCode.LOCATOR_NOT_RECEIVED, SdkErrorCode.PENDING_DROPPED,
             SdkErrorCode.NOT_INITIALIZED, SdkErrorCode.INVALID_KEY, SdkErrorCode.NOT_IDENTIFIED, SdkErrorCode.KEY_UNAVAILABLE,
             SdkErrorCode.LOCATORS_FETCH_FAILED, SdkErrorCode.FLOOR_ID_MISMATCH, SdkErrorCode.UWB_SESSION_FAILED,
@@ -87,8 +91,8 @@ class SdkLogLevelPolicyTest {
         assertTrue("등급이 분류되지 않은 코드: ${missing.map { it.code }}", missing.isEmpty())
     }
 
-    @Test fun has27ErrorCodesAnd7Info() {
-        assertEquals(27, SdkErrorCode.entries.size)
+    @Test fun has29ErrorCodesAnd7Info() {
+        assertEquals(29, SdkErrorCode.entries.size)
         assertEquals(7, SdkInfoCode.entries.size)
     }
 
@@ -98,7 +102,11 @@ class SdkLogLevelPolicyTest {
         listOf("E1005", "E1006", "E3005").forEach { assertFalse(it in codes) }
     }
 
-    /** iOS SdkErrorCode.swift 의 (code, level) 27쌍을 그대로 옮긴 표 — 사양 동일성 가드. */
+    /**
+     * iOS SdkErrorCode.swift 의 (code, level) 27쌍을 그대로 옮긴 표 — 사양 동일성 가드.
+     * Android 에만 있는 코드는 따로 적는다 — BLE 로 층·좌표를 찾는 길은 Android 에만 있다.
+     * ⚠️ 번호는 두 플랫폼이 함께 쓴다. iOS 가 E2005·E3010 을 다른 뜻으로 쓰면 안 된다.
+     */
     @Test fun codesAndLevelsMatchIos() {
         val ios = mapOf(
             "E1001" to "ERROR",
@@ -129,6 +137,10 @@ class SdkLogLevelPolicyTest {
             "E5005" to "ERROR",
             "E5006" to "WARN",
         )
-        assertEquals(ios, SdkErrorCode.entries.associate { it.code to it.level.wire })
+        val androidOnly = mapOf(
+            "E2005" to "WARN", // 위치 서비스 꺼짐 — BLE 스캔 결과가 오지 않는다
+            "E3010" to "WARN", // 층에 BLE 전파지도 없음 — 층만 알린다
+        )
+        assertEquals(ios + androidOnly, SdkErrorCode.entries.associate { it.code to it.level.wire })
     }
 }

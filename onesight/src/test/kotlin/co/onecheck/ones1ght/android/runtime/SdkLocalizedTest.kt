@@ -59,7 +59,7 @@ class SdkLocalizedTest {
         assertEquals("verify 통과 (tenant: acme-corp)", SdkLocalized.t("coord.verifyPass", "acme-corp"))
     }
 
-    /** 패키징된 JSON 이 102 키 × 3언어(ko/ja/en) 인지 — 리소스 유실·언어 누락을 잡는다. */
+    /** 패키징된 JSON 이 110 키 × 3언어(ko/ja/en) 인지 — 리소스 유실·언어 누락을 잡는다. */
     @Test fun jsonHasAllKeysTimesThreeLanguages() {
         val table = SdkLocalized.table
         // 0.0.6 109 + 엔진 재시도 2 − 죽은 층 설정 2(SF-A6) + 실시간 연결 5(S27) = 114
@@ -67,7 +67,10 @@ class SdkLocalizedTest {
         // + 엔진 시작 미룸 1(coord.engineDeferred, 2026-10-16 · iOS #67) = 100
         // + 재개 시 엔진 다시 켬 1(uwb.resumeRestart, 2026-10-19) = 101
         // + 서버가 정한 좌표 전송 간격 1(coord.uploadIntervalApplied, 2026-12-17) = 102
-        assertEquals(102, table.size)
+        // + BLE 층 탐지 3(ble.floorSearch · ble.floorDetected · ble.floorLost, 2026-12-19) = 105
+        // + BLE 좌표 계산 3(ble.positionStart · ble.mapUnavailable · ble.mapFetchRetry, 2026-12-19) = 108
+        // + BLE 측위 코드 요약 2(code.E2005 · code.E3010, 2026-12-19) = 110
+        assertEquals(110, table.size)
         for ((key, entry) in table) {
             assertEquals("$key 의 언어 집합이 ko/ja/en 이 아니다", setOf("ko", "ja", "en"), entry.keys)
         }

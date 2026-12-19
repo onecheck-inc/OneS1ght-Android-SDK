@@ -11,6 +11,9 @@ package co.onecheck.ones1ght.android
 
 import android.content.Context
 import android.os.Build
+import co.onecheck.ones1ght.android.ble.AndroidBleScanner
+import co.onecheck.ones1ght.android.ble.BleFloorProvider
+import co.onecheck.ones1ght.android.ble.tracking.GyroPdrTracker
 import co.onecheck.ones1ght.android.network.ApiClient
 import co.onecheck.ones1ght.android.positioning.AndroidDeviceCapability
 import co.onecheck.ones1ght.android.positioning.DeviceCapability
@@ -125,12 +128,28 @@ internal object SdkWiring {
     /** FloorSession.begin() 이 한 번만 만드는 내장 provider. 테스트는 Mock 을 넣는다. */
     var builtInProviderFactory: (Context) -> PositioningProvider = defaultBuiltInProviderFactory
 
+    /** 등록 목록은 만들 때가 아니라 켤 때마다 지금 세션에서 읽는다 — 키를 바꿔 세션이 새로 생겨도 그대로 쓴다. */
+    private val defaultBleProviderFactory: (Context) -> PositioningProvider = { ctx ->
+        BleFloorProvider(
+            anchors = { OneS1ght.coordinatorRef?.bleAnchorFloors.orEmpty() },
+            scanner = AndroidBleScanner(ctx),
+            dispatcher = dispatcher,
+            // 전파지도도 켤 때의 세션으로 받는다 — 세션이 없으면 null(층만 찾는다).
+            radioMap = { buildingId, floorId -> OneS1ght.coordinatorRef?.api?.radioMap(buildingId, floorId) },
+            motion = { GyroPdrTracker(ctx) },
+        ).also { it.logSink = { level, line -> OneS1ght.onDebugLog?.onLog(level, line) } }
+    }
+
+    /** UWB 를 못 쓰는 기기에서 FloorSession.begin() 이 만드는 BLE provider(층 탐지 + 전파지도가 있으면 좌표). 테스트는 Mock 을 넣는다. */
+    var bleProviderFactory: (Context) -> PositioningProvider = defaultBleProviderFactory
+
     /** 테스트가 갈아 끼운 자리를 운영 기본값으로 되돌린다. */
     fun restoreDefaults() {
         dispatcherOverride = null
         deviceCapabilityOverride = null
         platformFactory = defaultPlatformFactory
         builtInProviderFactory = defaultBuiltInProviderFactory
+        bleProviderFactory = defaultBleProviderFactory
         spaceEndpointsOverride = null
     }
 }
