@@ -8,7 +8,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 스캔한 광고를 등록 기기와 맞추는 규칙 — 주소 → 광고 안의 MAC → 이름 순서.
+ * 스캔한 광고를 등록 기기와 맞추는 규칙 — 주소 → 광고 안의 MAC. **Android 는 MAC 으로만 맞춘다** — 디바이스 이름만으로는
+ * 맞지 않고, 이름은 같은데 MAC 이 다른 광고를 알아보는 데만 쓴다(E3011). 주소·광고 안 MAC 은 iOS `BleAnchorMatcherTests` 와 같다.
  * 값은 전부 지어낸 것이다(02:00:00:… 은 로컬 관리 주소).
  */
 class BleAnchorMatcherTest {
@@ -20,15 +21,16 @@ class BleAnchorMatcherTest {
             anchors = listOf(
                 BleAnchor(id = 1, name = "Anchor A", mac = "02:00:00:00:00:A1"),
                 BleAnchor(id = 2, name = "Display One", mac = "02:00:00:00:00:A2"),
-                BleAnchor(id = 3, name = "Shared Name", mac = null),
+                BleAnchor(id = 3, name = "Shared Name", mac = "02:00:00:00:00:A3"),
+                BleAnchor(id = 6, name = "No Mac", mac = null), // MAC 없는 등록 기기 — 맞추지도 이름을 보지도 않는다
             ),
         ),
         BleAnchorFloor(
             buildingId = "b-1",
             floorId = "2",
             anchors = listOf(
-                BleAnchor(id = 4, name = "Shared Name", mac = null),
-                BleAnchor(id = 5, name = "", mac = null), // 맞출 단서가 없는 기기
+                BleAnchor(id = 4, name = "Shared Name", mac = "02:00:00:00:00:B1"),
+                BleAnchor(id = 5, name = "", mac = "02:00:00:00:00:B2"), // 디바이스 이름이 없는 기기
             ),
         ),
     )
@@ -54,24 +56,44 @@ class BleAnchorMatcherTest {
         assertEquals(listOf(0 to 1), matcher.match(advert(blocks = arrayOf(reversed))).pairs())
     }
 
-    @Test fun matchesName_ignoringSpacesAndCase() {
-        assertEquals(listOf(0 to 0), matcher.match(advert(name = "anchor  a")).pairs())
-        assertEquals(listOf(0 to 0), matcher.match(advert(name = "ANCHORA")).pairs())
+    /** 디바이스 이름만으로는 맞지 않는다(띄어쓰기·대소문자를 맞춰도) — 누구나 같은 이름으로 광고할 수 있다. */
+    @Test fun nameAlone_neverMatches() {
+        assertTrue(matcher.match(advert(name = "anchor  a")).isEmpty())
+        assertTrue(matcher.match(advert(name = "ANCHORA")).isEmpty())
+        assertTrue(matcher.match(advert(address = "02:00:00:00:00:EE", name = "Shared Name")).isEmpty())
     }
 
-    /** 같은 이름이 두 층에 있으면 두 층 모두에 들린 것으로 친다 — 이름만으로는 층을 못 가른다. */
-    @Test fun sameNameOnTwoFloors_hitsBoth() {
-        assertEquals(listOf(0 to 2, 1 to 0), matcher.match(advert(name = "Shared Name")).pairs())
+    /** 이름은 같은데 그 기기의 MAC 이 아닌 주소로 들리면 알아본다(띄어쓰기·대소문자 무시) — 같은 이름이 두 층에 있으면 둘 다. */
+    @Test fun nameMismatches_findTheRegisteredDevicesHeardFromAnotherMac() {
+        val spoof = advert(address = "02:00:00:00:00:EE", name = "anchor  a")
+        assertEquals(listOf(0 to 0), matcher.nameMismatches(spoof, matcher.match(spoof)).pairs())
+        val shared = advert(address = "02:00:00:00:00:EE", name = "Shared Name")
+        assertEquals(listOf(0 to 2, 1 to 0), matcher.nameMismatches(shared, matcher.match(shared)).pairs())
     }
 
-    @Test fun addressWinsOverName() {
-        assertEquals(listOf(0 to 0), matcher.match(advert(address = "02:00:00:00:00:A1", name = "Display One")).pairs())
+    /** MAC 으로 맞은 기기는 이름이 같아도 어긋남이 아니다. 다른 기기의 이름을 달고 오면 그 다른 기기는 어긋남이다. */
+    @Test fun nameMismatches_skipTheDeviceThatMatchedByMac() {
+        val own = advert(address = "02:00:00:00:00:A1", name = "Anchor A")
+        assertEquals(listOf(0 to 0), matcher.match(own).pairs())
+        assertTrue(matcher.nameMismatches(own, matcher.match(own)).isEmpty())
+
+        val borrowed = advert(address = "02:00:00:00:00:A1", name = "Display One")
+        assertEquals("주소가 이름보다 먼저다", listOf(0 to 0), matcher.match(borrowed).pairs())
+        assertEquals(listOf(0 to 1), matcher.nameMismatches(borrowed, matcher.match(borrowed)).pairs())
+    }
+
+    /** MAC 을 읽을 수 없는 등록 기기는 맞추지도, 이름을 보지도 않는다. */
+    @Test fun anchorWithoutMac_isNeitherMatchedNorNameChecked() {
+        val adv = advert(address = "02:00:00:00:00:EE", name = "No Mac")
+        assertTrue(matcher.match(adv).isEmpty())
+        assertTrue(matcher.nameMismatches(adv, emptyList()).isEmpty())
     }
 
     @Test fun unregisteredAdvert_matchesNothing() {
         assertTrue(matcher.match(advert(address = "02:00:00:00:00:EE", name = "Someone Else")).isEmpty())
         assertTrue(matcher.match(advert(blocks = arrayOf(bytes(0x02, 0x00, 0x00)))).isEmpty()) // 6바이트 미만
-        assertTrue("이름 없는 광고가 이름 없는 등록 기기와 맞으면 안 된다", matcher.match(advert(name = "  ")).isEmpty())
+        assertTrue("이름 없는 광고가 디바이스 이름 없는 등록 기기와 맞으면 안 된다", matcher.match(advert(name = "  ")).isEmpty())
+        assertTrue(matcher.nameMismatches(advert(name = "  "), emptyList()).isEmpty())
         assertTrue(matcher.match(advert()).isEmpty())
     }
 

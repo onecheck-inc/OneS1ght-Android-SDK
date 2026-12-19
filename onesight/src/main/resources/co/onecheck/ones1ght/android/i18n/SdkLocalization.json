@@ -434,6 +434,11 @@
     "ja": "フロアにBLE電波マップがありません",
     "en": "No BLE radio map for the floor"
   },
+  "code.E3011": {
+    "ko": "BLE 기기 확인 실패 — 흉내 또는 MAC 변경 의심",
+    "ja": "BLE機器の確認に失敗 — なりすまし・MAC変更の疑い",
+    "en": "BLE device verification failed — spoofing or MAC change suspected"
+  },
   "code.E4001": {
     "ko": "UWB 세션 실패",
     "ja": "UWBセッション失敗",
@@ -548,5 +553,20 @@
     "ko": "BLE 전파지도를 받지 못했습니다: floor %@ — 잠시 뒤 다시 받습니다",
     "ja": "BLE 電波マップを取得できませんでした: floor %@ — しばらくして再取得します",
     "en": "BLE radio map fetch failed: floor %@ — retrying shortly"
+  },
+  "ble.anchorsReloaded": {
+    "ko": "BLE 등록 기기 변경 반영: 등록 기기 %d대 · 층 %d개 (스캔은 그대로)",
+    "ja": "BLE 登録機器の変更を反映: 登録機器 %d台 · 階 %d件 (スキャンは継続)",
+    "en": "BLE registered devices updated: %d devices · %d floors (scan kept running)"
+  },
+  "ble.anchorsWithoutMac": {
+    "ko": "BLE 등록 기기 %d대는 MAC 이 없거나 읽을 수 없어 쓰지 않습니다 — 콘솔에서 MAC 을 넣어 주세요",
+    "ja": "BLE 登録機器 %d台は MAC がないか読めないため使用しません — コンソールで MAC を入力してください",
+    "en": "%d BLE registered devices have no readable MAC and are ignored — add the MAC in the console"
+  },
+  "ble.macMismatch": {
+    "ko": "BLE 기기 확인 실패: 디바이스 이름 %@ 이(가) 등록 MAC 과 다른 주소(%@)로 들립니다 — 맞추지 않습니다",
+    "ja": "BLE 機器の確認に失敗: デバイス名 %@ が登録 MAC と異なるアドレス(%@)で受信されました — 照合しません",
+    "en": "BLE device verification failed: device name %@ is heard from an address (%@) other than its registered MAC — not matched"
   }
 }

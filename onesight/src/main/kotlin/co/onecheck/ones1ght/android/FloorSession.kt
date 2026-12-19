@@ -113,7 +113,8 @@ public class FloorSession internal constructor() {
      *   내장 provider 재사용 → (준비 안 됐으면 준비, 됐으면 키 재조회 재시도) → 가동.
      * - UWB 를 못 쓰는 기기(Android 17 미만, 또는 UWB 칩 없음) → 콘솔에 등록된 고정 BLE 기기가 있으면 BLE 로 간다.
      *   BLE 스캔으로 층을 찾아 [onFloorDetected] 로 알리고, 그 층에 BLE 전파지도가 있으면 좌표도 낸다(없으면 층만).
-     *   이 경우 구역 이벤트는 아직 나오지 않는다.
+     *   이 경우 구역 이벤트는 아직 나오지 않는다. 등록 기기 목록은 begin 마다 새로 받고, 측위 중에 콘솔에서 바꾸면
+     *   앱을 다시 켜지 않아도 반영된다.
      * - UWB 를 못 쓰고 등록된 BLE 기기도 없으면 전과 같은 오류다 — Android 17 미만 → [SdkError.OsVersionTooLow] ·
      *   UWB 칩 없음 → [SdkError.DeviceNotSupported].
      *
@@ -131,7 +132,8 @@ public class FloorSession internal constructor() {
         } else {
             // UWB 를 못 쓰는 기기 — 등록된 고정 BLE 기기가 있을 때만 BLE 로 간다. 없으면 전과 같은 오류다.
             if (coordinator == null || context == null) throw blocked
-            if (coordinator.isPrepared) coordinator.loadBleAnchorsIfNeeded() // 초기화 때 못 받았으면 한 번 더
+            // 켤 때마다 새로 받는다 — 앱을 켜 둔 채(측위는 안 하는 동안) 콘솔에서 바꾼 것도 반영한다. 못 받으면 받아 둔 목록이다.
+            if (coordinator.isPrepared) coordinator.refreshBleAnchors()
             if (coordinator.bleAnchorFloors.isNullOrEmpty()) throw blocked
             val ble = bleProvider ?: SdkWiring.bleProviderFactory(context).also { bleProvider = it }
             start(ble)

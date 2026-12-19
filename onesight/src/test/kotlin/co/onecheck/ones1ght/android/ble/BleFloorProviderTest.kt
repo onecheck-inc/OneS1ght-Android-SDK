@@ -4,12 +4,8 @@ package co.onecheck.ones1ght.android.ble
 
 import co.onecheck.ones1ght.android.model.BleAnchor
 import co.onecheck.ones1ght.android.model.BleAnchorFloor
-import co.onecheck.ones1ght.android.model.Coordinates
 import co.onecheck.ones1ght.android.model.ResRadioMap
-import co.onecheck.ones1ght.android.model.ZoneEventStatus
 import co.onecheck.ones1ght.android.network.ApiError
-import co.onecheck.ones1ght.android.positioning.PositioningProvider
-import co.onecheck.ones1ght.android.positioning.PositioningProviderDelegate
 import co.onecheck.ones1ght.android.runtime.SdkErrorCode
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -27,64 +23,9 @@ import kotlin.math.hypot
  */
 class BleFloorProviderTest {
 
-    private class FakeScanner(private val clock: () -> Long) : BleScanner {
-        var result = BleScanner.Start.OK
-        var onAdvert: ((BleAdvert) -> Unit)? = null
-        var onFailed: ((Int) -> Unit)? = null
-        var starts = 0
-        var stops = 0
-
-        override fun start(onAdvert: (BleAdvert) -> Unit, onFailed: (errorCode: Int) -> Unit): BleScanner.Start {
-            starts += 1
-            if (result == BleScanner.Start.OK) {
-                this.onAdvert = onAdvert
-                this.onFailed = onFailed
-            }
-            return result
-        }
-
-        override fun stop() {
-            stops += 1
-            onAdvert = null
-            onFailed = null
-        }
-
-        fun hear(address: String, rssi: Int = -40) = onAdvert?.invoke(BleAdvert(address, null, emptyList(), rssi, clock()))
-    }
-
-    private class Recorder : PositioningProviderDelegate {
-        val floors = ArrayList<String?>()
-        val reports = ArrayList<Pair<SdkErrorCode, String>>()
-        val stops = ArrayList<Boolean>()
-        val fixes = ArrayList<Coordinates>()
-        val fixFloors = HashSet<String?>()
-        val fixTimes = HashSet<Long>()
-        val positions: Int get() = fixes.size
-
-        override fun onPosition(provider: PositioningProvider, coordinates: Coordinates, floorId: String?, atMs: Long) {
-            fixes.add(coordinates)
-            fixFloors.add(floorId)
-            fixTimes.add(atMs)
-        }
-
-        override fun onZone(provider: PositioningProvider, zoneId: String, status: ZoneEventStatus, floorId: String?, atMs: Long) {}
-
-        override fun onFloorDetected(provider: PositioningProvider, floorId: String?) {
-            floors.add(floorId)
-        }
-
-        override fun onReport(provider: PositioningProvider, code: SdkErrorCode, context: String) {
-            reports.add(code to context)
-        }
-
-        override fun onStoppedUnexpectedly(provider: PositioningProvider, retryable: Boolean, context: String) {
-            stops.add(retryable)
-        }
-    }
-
     private val scheduler = TestCoroutineScheduler()
-    private val scanner = FakeScanner { scheduler.currentTime }
-    private val recorder = Recorder()
+    private val scanner = FakeBleScanner { scheduler.currentTime }
+    private val recorder = BleRecorder()
     private val logs = ArrayList<String>()
 
     private val twoFloors = listOf(
@@ -221,6 +162,72 @@ class BleFloorProviderTest {
         hearFor(3_000, "02:00:00:00:03:01", rssi = 127)
 
         assertTrue(recorder.floors.isEmpty())
+    }
+
+    /**
+     * 디바이스 이름만 같고 등록 MAC 과 다른 주소로 들리면 맞추지 않는다 — 층을 정하지 않고, 기기마다 한 번 E3011
+     * (reason=mac_mismatch)로 알린다. 기기 MAC 이 바뀌었거나(재부팅 등) 누가 흉내 내는 것이다.
+     */
+    @Test fun registeredNameFromAnotherMac_isNotMatched_andReportedOncePerDevice() {
+        val p = provider()
+        p.start()
+        repeat(6) {
+            scanner.hear("02:00:00:00:99:99", " a ") // 3층 A 의 디바이스 이름(띄어쓰기·대소문자 무시)
+            scanner.hear("02:00:00:00:99:98", "B")
+            scanner.hear(null, "C") // 주소를 모르는 광고
+            scheduler.advanceTimeBy(500)
+            scheduler.runCurrent()
+        }
+
+        assertTrue("이름만으로는 층을 정하지 않는다", recorder.floors.isEmpty())
+        assertEquals(
+            listOf(
+                SdkErrorCode.BLE_DEVICE_UNVERIFIED to "name=A reason=mac_mismatch heard=02:00:00:00:99:99",
+                SdkErrorCode.BLE_DEVICE_UNVERIFIED to "name=B reason=mac_mismatch heard=02:00:00:00:99:98",
+                SdkErrorCode.BLE_DEVICE_UNVERIFIED to "name=C reason=mac_mismatch heard=?",
+            ),
+            recorder.reports,
+        )
+        assertEquals("기기마다 한 줄", 1, logs.count { it.contains("02:00:00:00:99:99") })
+
+        hearFor(1_000, "02:00:00:00:03:01") // 진짜 MAC 으로 들리면 그대로 맞춘다
+        assertEquals(listOf<String?>("3"), recorder.floors)
+        assertEquals(3, recorder.reports.size)
+
+        p.stop()
+        p.start() // 다시 켜면 다시 한 번 알린다
+        scanner.hear("02:00:00:00:99:99", "A")
+        assertEquals(4, recorder.reports.size)
+    }
+
+    /** 자기 MAC 으로 들리면 이름이 같아도 어긋남이 아니다. */
+    @Test fun registeredNameFromItsOwnMac_isMatchedWithoutAReport() {
+        val p = provider()
+        p.start()
+        repeat(2) {
+            scanner.hear("02:00:00:00:03:01", "A")
+            scheduler.advanceTimeBy(500)
+            scheduler.runCurrent()
+        }
+        assertEquals(listOf<String?>("3"), recorder.floors)
+        assertTrue(recorder.reports.isEmpty())
+    }
+
+    /** 마스터(2026-12-19) — 기기가 많은 층으로 쏠리지 않고 마스터가 센 층을 고른다(iOS 와 같은 숫자). */
+    @Test fun masterDecidesTheFloorOverAFloorWithMoreDevices() {
+        val mine = BleAnchorFloor("b-1", "3", listOf(BleAnchor(1, "M3", "02:00:00:00:03:01", isMaster = true), BleAnchor(2, "B", "02:00:00:00:03:02")))
+        val upstairs = BleAnchorFloor("b-1", "4", (0 until 8).map { i -> BleAnchor(10L + i, "U$i", "02:00:00:00:04:%02X".format(i), isMaster = i == 0) })
+        val p = provider(listOf(mine, upstairs))
+        p.start()
+        repeat(4) {
+            scanner.hear("02:00:00:00:03:01", -62)
+            scanner.hear("02:00:00:00:03:02", -62)
+            for (i in 0 until 8) scanner.hear("02:00:00:00:04:%02X".format(i), -85)
+            scheduler.advanceTimeBy(500)
+            scheduler.runCurrent()
+        }
+        assertEquals(listOf<String?>("3"), recorder.floors)
+        assertTrue(logs.any { it.contains("(master)") })
     }
 
     // MARK: - 좌표 (전파지도가 있는 층)

@@ -99,7 +99,7 @@ class BleFloorGateTest {
         assertFalse(h.bleMock.isRunning)
     }
 
-    /** 이 경로가 없는 옛 서버(404)는 등록 기기 없음과 같다 — 초기화는 통과하고, 다시 묻지도 않는다. */
+    /** 이 경로가 없는 옛 서버(404)는 등록 기기 없음과 같다 — 초기화는 통과하고, begin() 마다 다시 묻지도 않는다. */
     @Test fun oldServerWithoutThePath_initializesAndFailsAsBefore() {
         noUwb()
         h.routes.bleAnchorsStatus = 404
@@ -122,6 +122,38 @@ class BleFloorGateTest {
         h.routes.bleAnchorsBody = oneFloor
         assertEquals(null, beginError())
         assertTrue(h.bleMock.isRunning)
+    }
+
+    /** begin() 마다 목록을 새로 받는다 — 앱을 켜 둔 채(측위는 안 하는 동안) 콘솔에서 바꾼 것도 반영한다. */
+    @Test fun noUwbDevice_beginRefetchesTheListEveryTime() {
+        noUwb()
+        h.routes.bleAnchorsBody = oneFloor
+        initialize()
+        assertEquals(1, h.routes.count("/positioning/ble-anchors"))
+
+        assertEquals(null, beginError())
+        assertEquals(2, h.routes.count("/positioning/ble-anchors"))
+        h.await { OneS1ght.floorSession().end() }
+
+        h.routes.bleAnchorsBody = """{ "floors": [ { "building_id": "b-1", "floor_id": "5",
+             "anchors": [ { "id": 9, "name": "Anchor Z", "mac": "02:00:00:00:05:01" } ] } ] }"""
+        assertEquals(null, beginError())
+        assertEquals(3, h.routes.count("/positioning/ble-anchors"))
+        assertEquals(listOf("5"), OneS1ght.coordinatorRef?.bleAnchorFloors?.map { it.floorId })
+        assertTrue(h.bleMock.isRunning)
+    }
+
+    /** begin() 때 못 받으면 받아 둔 목록으로 시작한다. */
+    @Test fun noUwbDevice_beginFetchFailure_usesTheCachedList() {
+        noUwb()
+        h.routes.bleAnchorsBody = oneFloor
+        initialize()
+
+        h.routes.bleAnchorsStatus = 500
+        assertEquals(null, beginError())
+
+        assertTrue(h.bleMock.isRunning)
+        assertEquals(listOf("3"), OneS1ght.coordinatorRef?.bleAnchorFloors?.map { it.floorId })
     }
 
     @Test fun notInitialized_failsWithTheDeviceErrorAsBefore() {

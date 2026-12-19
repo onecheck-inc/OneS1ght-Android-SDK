@@ -42,6 +42,7 @@ class SdkLogLevelPolicyTest {
             SdkErrorCode.BLUETOOTH_OFF, // 꺼 둔 것 — 켜면 풀린다
             SdkErrorCode.LOCATION_OFF, // 꺼 둔 것 — 켜면 풀린다
             SdkErrorCode.RADIO_MAP_UNAVAILABLE, // 아직 전파지도를 만들지 않은 층일 수 있다 — 층은 그대로 알린다
+            SdkErrorCode.BLE_DEVICE_UNVERIFIED, // 그 기기만 버린다 — 측위는 나머지 기기로 계속한다
             SdkErrorCode.FLOOR_NOT_SET, // BLE 흐름에서는 정상 경로
             SdkErrorCode.LOCATORS_MISSING, // 아직 설치 전인 층일 수 있다
             SdkErrorCode.SESSION_ID_MISSING,
@@ -81,7 +82,7 @@ class SdkLogLevelPolicyTest {
             SdkErrorCode.LOCATION_OFF,
             SdkErrorCode.FLOOR_NOT_SET, SdkErrorCode.LOCATORS_MISSING, SdkErrorCode.SESSION_ID_MISSING, SdkErrorCode.ZONES_EMPTY,
             SdkErrorCode.NO_POSITION_FIX, SdkErrorCode.FLOOR_NOT_DETECTED, SdkErrorCode.ZONE_MAPPING_FAILED,
-            SdkErrorCode.RADIO_MAP_UNAVAILABLE,
+            SdkErrorCode.RADIO_MAP_UNAVAILABLE, SdkErrorCode.BLE_DEVICE_UNVERIFIED,
             SdkErrorCode.AREA_JUDGE_FAILED, SdkErrorCode.LOCATOR_NOT_RECEIVED, SdkErrorCode.PENDING_DROPPED,
             SdkErrorCode.NOT_INITIALIZED, SdkErrorCode.INVALID_KEY, SdkErrorCode.NOT_IDENTIFIED, SdkErrorCode.KEY_UNAVAILABLE,
             SdkErrorCode.LOCATORS_FETCH_FAILED, SdkErrorCode.FLOOR_ID_MISMATCH, SdkErrorCode.UWB_SESSION_FAILED,
@@ -91,8 +92,8 @@ class SdkLogLevelPolicyTest {
         assertTrue("등급이 분류되지 않은 코드: ${missing.map { it.code }}", missing.isEmpty())
     }
 
-    @Test fun has29ErrorCodesAnd7Info() {
-        assertEquals(29, SdkErrorCode.entries.size)
+    @Test fun has30ErrorCodesAnd7Info() {
+        assertEquals(30, SdkErrorCode.entries.size)
         assertEquals(7, SdkInfoCode.entries.size)
     }
 
@@ -136,6 +137,7 @@ class SdkLogLevelPolicyTest {
             "E5004" to "ERROR",
             "E5005" to "ERROR",
             "E5006" to "WARN",
+            "E3011" to "WARN", // BLE 기기 확인 실패 — 두 플랫폼이 낸다(Android mac_mismatch · iOS 이름 겹침·outlier)
         )
         val androidOnly = mapOf(
             "E2005" to "WARN", // 위치 서비스 꺼짐 — BLE 스캔 결과가 오지 않는다

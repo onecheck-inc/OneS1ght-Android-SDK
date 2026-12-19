@@ -100,6 +100,35 @@ internal class BleFloorDetector(anchorCounts: IntArray, private val masters: Int
         return current
     }
 
+    /**
+     * 등록 목록이 바뀌었다(콘솔에서 기기 추가·수정·삭제·마스터 변경) — 스캔을 끊지 않고 판정기를 새로 만들 때, 남은 기기의
+     * 최근 세기와 층 판정 상태(지금 층·이어 이긴 횟수)를 새 번호로 옮긴다. 옮기지 않으면 판정이 처음부터 다시 쌓이는 1초 남짓 동안
+     * 잡은 층을 잃은 것으로 보인다. 마스터는 새 목록의 것을 쓴다 — 다음 [evaluate] 부터 바뀐 마스터로 고른다.
+     *
+     * @param old 바뀌기 전 판정기.
+     * @param floorOf 새 층 번호마다 옛 층 번호(새로 생긴 층은 [NONE]).
+     * @param anchorOf 새 층의 기기 번호마다 옛 기기 번호(새로 생긴 기기는 [NONE]).
+     */
+    fun carryOver(old: BleFloorDetector, floorOf: IntArray, anchorOf: Array<IntArray>) {
+        val newFloorOf = HashMap<Int, Int>() // 옛 층 → 새 층
+        for (f in 0 until floorCount) {
+            val o = floorOf.getOrElse(f) { NONE }
+            if (o < 0 || o >= old.floorCount) continue
+            newFloorOf[o] = f
+            lastHeardMs[f] = old.lastHeardMs[o]
+            val row = anchorOf.getOrElse(f) { IntArray(0) }
+            for (a in bucketMax[f].indices) {
+                val oa = row.getOrElse(a) { NONE }
+                if (oa < 0 || oa >= old.bucketMax[o].size) continue
+                old.bucketMax[o][oa].copyInto(bucketMax[f][a])
+                old.bucketId[o][oa].copyInto(bucketId[f][a])
+            }
+        }
+        current = newFloorOf[old.current] ?: NONE
+        candidate = newFloorOf[old.candidate] ?: NONE
+        streak = if (candidate == NONE) 0 else old.streak
+    }
+
     /** 이 기기의 최근 3초 가장 센 세기를 0~1 로. 안 들렸으면 0. */
     private fun strength(f: Int, a: Int, nowId: Long): Double {
         var strongest = Int.MIN_VALUE

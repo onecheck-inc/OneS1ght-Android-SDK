@@ -11,6 +11,7 @@ package co.onecheck.ones1ght.android.runtime
 //  포팅 원본: LiveStreamController.swift(iOS #55).
 //
 
+import co.onecheck.ones1ght.android.model.BleChange
 import co.onecheck.ones1ght.android.model.ConfigChange
 import co.onecheck.ones1ght.android.model.FloorState
 
@@ -22,6 +23,8 @@ internal class LiveStreamController(
     private val factory: (onChange: (ConfigChange) -> Unit, onLog: (LogLevel, String) -> Unit) -> LiveConfigStream?,
     private val onChange: (ConfigChange) -> Unit,
     private val onLog: (LogLevel, String) -> Unit,
+    /** BLE 등록 기기·전파지도 변경(SDK 내부) — 만드는 스트림마다 단다. */
+    private val onBleChange: (BleChange) -> Unit = {},
 ) {
     private var live: LiveConfigStream? = null
 
@@ -45,6 +48,7 @@ internal class LiveStreamController(
         if (live != null && !filterChanged(liveFilter, floor)) return
         live?.stop()
         val s = factory(onChange, onLog)
+        s?.onBleChange = onBleChange
         s?.start(floor?.buildingId, floor?.floorId)
         live = s
         liveFilter = floor

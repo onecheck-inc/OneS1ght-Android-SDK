@@ -361,14 +361,16 @@ internal data class BleAnchorFloor(
 )
 
 /**
- * 등록된 고정 BLE 기기 하나. 스캔 결과와는 [mac] 과 [name](기기가 광고하는 이름)으로 맞춘다 —
- * MAC 을 모르는 기기는 [mac] 이 null 이다. 위치([x]·[y]·[z])는 GeoSpace 층 로컬 미터다(원점 도면 왼쪽 아래, y 위로 —
- * 좌표 콜백·서버 좌표와 같은 기준).
+ * 등록된 고정 BLE 기기 하나. 스캔 결과와는 [mac] 으로만 맞춘다(스캔 주소 또는 광고 안에 든 MAC — [co.onecheck.ones1ght.android.ble.BleAnchorMatcher]).
+ * [name] 은 디바이스 이름(콘솔에서 붙인 별칭)이다 — 맞추는 데 쓰지 않고, 같은 이름이 다른 MAC 으로 들리면 알리는 데만 쓴다(E3011).
+ * 위치([x]·[y]·[z])는 GeoSpace 층 로컬 미터다(원점 도면 왼쪽 아래, y 위로 — 좌표 콜백·서버 좌표와 같은 기준).
  */
 @Serializable
 internal data class BleAnchor(
     val id: Long = 0,
+    /** 디바이스 이름 — 콘솔에서 붙인 별칭. */
     val name: String = "",
+    /** 콘솔은 반드시 받는다(보안). 옛 데이터라 없거나 읽을 수 없으면 이 기기는 맞추지 않는다. */
     val mac: String? = null,
     val x: Double? = null,
     val y: Double? = null,

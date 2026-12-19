@@ -70,7 +70,8 @@ class SdkLocalizedTest {
         // + BLE 층 탐지 3(ble.floorSearch · ble.floorDetected · ble.floorLost, 2026-12-19) = 105
         // + BLE 좌표 계산 3(ble.positionStart · ble.mapUnavailable · ble.mapFetchRetry, 2026-12-19) = 108
         // + BLE 측위 코드 요약 2(code.E2005 · code.E3010, 2026-12-19) = 110
-        assertEquals(110, table.size)
+        // + BLE 콘솔 변경 반영·MAC 확인 4(ble.anchorsReloaded · ble.anchorsWithoutMac · ble.macMismatch · code.E3011, 2026-12-19) = 114
+        assertEquals(114, table.size)
         for ((key, entry) in table) {
             assertEquals("$key 의 언어 집합이 ko/ja/en 이 아니다", setOf("ko", "ja", "en"), entry.keys)
         }

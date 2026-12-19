@@ -166,6 +166,17 @@ public enum class SdkErrorCode(
      */
     RADIO_MAP_UNAVAILABLE("E3010", SdkLogLevel.WARN, "층에 BLE 전파지도 없음"),
 
+    /**
+     * 등록된 BLE 기기를 믿을 수 없다 — 그 기기는 맞추지(또는 계산에 쓰지) 않는다. 흉내 내는 기기이거나 기기 MAC 이 바뀌었다.
+     * 두 플랫폼이 낸다. 사유는 문맥에 실린다:
+     * - Android `name=<디바이스 이름> reason=mac_mismatch heard=<들린 주소>` — 디바이스 이름은 등록 기기와 같은데 등록 MAC 과
+     *   다른 주소로 들렸다(기기를 다시 켜 MAC 이 바뀌었거나 누가 흉내 낸다). 기기마다 한 번.
+     * - iOS `name=<디바이스 이름> ids=<n>` — 같은 디바이스 이름을 서로 다른 기기 여럿이 광고한다(이름 겹침) ·
+     *   `name=<디바이스 이름> reason=outlier` — 전파지도와 계속 어긋나 좌표 계산에서 뺐다.
+     * 콘솔에서 그 기기의 MAC 을 확인하거나 현장을 본다. (WARN)
+     */
+    BLE_DEVICE_UNVERIFIED("E3011", SdkLogLevel.WARN, "BLE 기기 확인 실패 — 흉내 또는 MAC 변경 의심"),
+
     // 4xxx — 측위
 
     /** UWB 세션이 무효화됐다 (권한 외 사유). */
