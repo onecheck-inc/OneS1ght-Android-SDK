@@ -143,7 +143,7 @@ internal class HeadingAutoLock(private val engine: GridHmmEngine) {
                     } else {
                         1.0
                     }
-                    val targets = if (useNear) engine.graph.near[i] else engine.graph.allPassable[i]
+                    val targets = if (useNear) engine.graph.near[i] else engine.graph.farPassable[i]
                     var wsum = 0.0
                     for (k in targets.indices) {
                         val j = targets[k]

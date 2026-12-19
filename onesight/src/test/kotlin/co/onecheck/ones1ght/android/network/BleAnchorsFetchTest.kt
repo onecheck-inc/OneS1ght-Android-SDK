@@ -4,6 +4,7 @@ import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -30,7 +31,7 @@ class BleAnchorsFetchTest {
                 { "floors": [
                     { "building_id": "b-1", "floor_id": "3", "something_new": 1,
                       "anchors": [
-                        { "id": 11, "name": "Anchor A", "mac": "02:00:00:00:00:A1", "x": 0.5, "y": 0.4, "z": 2.4 },
+                        { "id": 11, "name": "Anchor A", "mac": "02:00:00:00:00:A1", "x": 0.5, "y": 0.4, "z": 2.4, "is_master": true },
                         { "id": 12, "name": "Display One", "mac": null, "x": null, "y": null, "z": null }
                       ] },
                     { "building_id": "b-1", "floor_id": "4", "anchors": [] }
@@ -53,6 +54,8 @@ class BleAnchorsFetchTest {
         assertEquals("Anchor A", a.name)
         assertEquals("02:00:00:00:00:A1", a.mac)
         assertEquals(2.4, a.z!!, 1e-9)
+        assertTrue("마스터 표시", a.isMaster)
+        assertFalse("is_master 가 없으면(옛 서버) 마스터 아님", b.isMaster)
         assertNull("MAC 없이 등록된 기기도 받는다", b.mac)
         assertNull(b.x)
         assertTrue(res.floors[1].anchors.isEmpty())

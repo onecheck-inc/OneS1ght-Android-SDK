@@ -71,7 +71,7 @@ internal class MotionPredictor(
         val useNear = dist + 3.0 * sigma <= graph.nearRadiusM
         for (i in 0 until n) {
             val bi = belief[i]
-            val targets = if (useNear) graph.near[i] else graph.allPassable[i]
+            val targets = if (useNear) graph.near[i] else graph.farPassable[i]
             var wsum = 0.0
             for (k in targets.indices) {
                 val j = targets[k]

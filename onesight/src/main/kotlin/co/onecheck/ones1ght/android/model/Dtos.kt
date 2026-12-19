@@ -362,7 +362,8 @@ internal data class BleAnchorFloor(
 
 /**
  * 등록된 고정 BLE 기기 하나. 스캔 결과와는 [mac] 과 [name](기기가 광고하는 이름)으로 맞춘다 —
- * MAC 을 모르는 기기는 [mac] 이 null 이다. 위치([x]·[y]·[z])는 도면 미터다.
+ * MAC 을 모르는 기기는 [mac] 이 null 이다. 위치([x]·[y]·[z])는 GeoSpace 층 로컬 미터다(원점 도면 왼쪽 아래, y 위로 —
+ * 좌표 콜백·서버 좌표와 같은 기준).
  */
 @Serializable
 internal data class BleAnchor(
@@ -372,6 +373,11 @@ internal data class BleAnchor(
     val x: Double? = null,
     val y: Double? = null,
     val z: Double? = null,
+    /**
+     * 그 층의 마스터 기기인가(층마다 한 대). 마스터가 들리면 그 층으로 바로 정한다 — 등록 기기가 많은 층으로 쏠리지 않게.
+     * 이 값이 없는 옛 서버는 false(모든 기기로 정하는 예전 규칙).
+     */
+    @SerialName("is_master") val isMaster: Boolean = false,
 )
 
 /**

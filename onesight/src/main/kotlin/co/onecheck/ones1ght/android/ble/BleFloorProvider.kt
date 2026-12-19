@@ -5,7 +5,8 @@ package co.onecheck.ones1ght.android.ble
 //  UWB 를 쓸 수 없는 기기에서 BLE 로 「지금 어느 층인가」를 찾고, 그 층에 전파지도가 있으면 좌표도 낸다.
 //
 //  · 재료는 콘솔에 등록된 고정 BLE 기기 목록이다(초기화 때 받아 둔 것 — SessionCoordinator.bleAnchorFloors).
-//  · 층: 스캔([BleScanner]) → 등록 기기인지 가림([BleAnchorMatcher]) → 층 고름([BleFloorDetector]) →
+//  · 층: 스캔([BleScanner]) → 등록 기기인지 가림([BleAnchorMatcher]) → 층 고름([BleFloorDetector] — 층마다 지정한
+//    마스터 기기가 들리면 그 층) →
 //    `onFloorDetected` 로 층 ID 를 올린다. UWB 엔진이 층을 올리는 것과 같은 길이라 앱에는 같은 콜백으로 보인다.
 //  · 좌표: 층을 잡으면 그 층의 전파지도를 한 번 받아([BleRadioMap]) 계산을 돌리고([BlePositionTracker]),
 //    `onPosition` 으로 도면 좌표를 올린다 — 이것도 UWB 엔진이 좌표를 올리는 것과 같은 길이다. 전파지도가 없거나
@@ -32,9 +33,11 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * @param anchors 지금 세션이 받아 둔 등록 목록 — 시작할 때마다 묻는다(키를 바꾸면 세션이 새로 만들어진다).
@@ -43,6 +46,8 @@ import kotlinx.coroutines.launch
  *   이 값이나 [motion] 이 없으면 층까지만 찾는다.
  * @param motion 좌표 계산이 쓸 움직임 입력을 새로 만든다.
  * @param wallClockMs 좌표에 붙일 시각(벽시계 ms) — UWB 쪽과 같은 시계다.
+ * @param computeDispatcher 전파지도·계산기를 차리는 무거운 일을 돌릴 곳. 운영은 메인 밖(Dispatchers.Default),
+ *   테스트는 [dispatcher] 그대로(가상 시계).
  */
 internal class BleFloorProvider(
     private val anchors: () -> List<BleAnchorFloor>,
@@ -52,6 +57,7 @@ internal class BleFloorProvider(
     private val radioMap: (suspend (buildingId: String, floorId: String) -> ResRadioMap?)? = null,
     private val motion: (() -> MotionSource)? = null,
     private val wallClockMs: () -> Long = { System.currentTimeMillis() },
+    private val computeDispatcher: CoroutineDispatcher = dispatcher,
 ) : PositioningProvider {
 
     override var delegate: PositioningProviderDelegate? = null
@@ -110,7 +116,11 @@ internal class BleFloorProvider(
         }
         floors = list
         matcher = BleAnchorMatcher(list)
-        detector = BleFloorDetector(IntArray(list.size) { list[it].anchors.size })
+        // 층마다 마스터 기기(콘솔에서 지정, 층마다 한 대) — 들리면 그 층으로 바로 정한다.
+        detector = BleFloorDetector(
+            anchorCounts = IntArray(list.size) { list[it].anchors.size },
+            masters = IntArray(list.size) { f -> list[f].anchors.indexOfFirst { it.isMaster } },
+        )
         heard.clear()
 
         val failure = startScan()
@@ -179,7 +189,7 @@ internal class BleFloorProvider(
             detectedFloor = floor
             endPositioning() // 층이 바뀌었거나 잃었다 — 앞 층의 계산은 끝낸다
             if (floor != null) {
-                log(LogLevel.INFO, SdkLocalized.t("ble.floorDetected", floor.floorId))
+                log(LogLevel.INFO, SdkLocalized.t("ble.floorDetected", floor.floorId) + if (d.byMaster) " (master)" else "")
                 delegate?.onFloorDetected(this, floor.floorId)
                 beginPositioning(floor, floorIndex)
             } else {
@@ -212,68 +222,94 @@ internal class BleFloorProvider(
 
     // MARK: - 좌표
 
-    /** 이 층의 전파지도를 (없으면 받아서) 좌표 계산을 켠다. 좌표를 낼 수 없는 층이면 아무 일도 하지 않는다. */
+    /**
+     * 이 층의 전파지도를 (없으면 받아서) 좌표 계산을 켠다. 좌표를 낼 수 없는 층이면 아무 일도 하지 않는다.
+     *
+     * ⚠️ 지도를 계산 모양으로 바꾸는 일([BleRadioMap.from])과 계산기를 차리는 일([BlePositionTracker] — 칸 그래프)은
+     *    칸 수에 따라 오래 걸린다. 예전엔 메인(앱 화면 스레드)에서 해서 2,000칸 층에서 13초 동안 앱이 멈췄다(앱 응답 없음).
+     *    그래서 [computeDispatcher] 에서 하고, 끝난 뒤 메인에서 아직 그 층인지 보고 켠다.
+     */
     private fun beginPositioning(floor: BleAnchorFloor, floorIndex: Int) {
         val fetch = radioMap ?: return
-        if (motion == null) return
+        val makeMotion = motion ?: return
         val key = floor.buildingId + "/" + floor.floorId
-        if (maps.containsKey(key)) {
-            maps[key]?.let { startTracker(floor, floorIndex, it) }
-            return
-        }
+        // null 로 적어 둔 층 = 좌표를 낼 수 없다(다시 켜기 전까지 다시 걸지 않는다).
+        if (maps.containsKey(key) && maps[key] == null) return
         mapJob = scope.launch {
-            var announcedRetry = false
-            while (isActive) {
-                // null = 잠깐의 통신·서버 문제 — 층을 잡고 있는 동안 다시 받아 본다.
-                val outcome: BleRadioMap.Outcome? = try {
-                    val res = fetch(floor.buildingId, floor.floorId)
-                    if (res == null) BleRadioMap.Outcome.Unusable("no session") else BleRadioMap.from(res, floor.anchors)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: ApiError.Network) {
-                    null
-                } catch (e: ApiError.Server) {
-                    null
-                } catch (e: Exception) {
-                    // 옛 서버(404)·권한 밖의 층·읽을 수 없는 응답 — 다시 받아도 같다. 사유는 종류 이름만 남긴다.
-                    BleRadioMap.Outcome.Unusable(e.javaClass.simpleName)
-                }
-                if (!isRunning || detectedFloor !== floor) return@launch
-                when (outcome) {
-                    null -> {
-                        if (!announcedRetry) {
-                            announcedRetry = true
-                            log(LogLevel.WARN, SdkLocalized.t("ble.mapFetchRetry", floor.floorId))
-                        }
-                        delay(MAP_RETRY_MS)
-                    }
-                    is BleRadioMap.Outcome.Unusable -> {
-                        // 다시 받아도 같다 — 이 층은 층만 알린다. 다시 켜기 전까지 한 번만 남긴다(maps 에 null 로 적어 둔다).
-                        maps[key] = null
-                        log(LogLevel.WARN, SdkLocalized.t("ble.mapUnavailable", floor.floorId, outcome.reason))
-                        delegate?.onReport(this@BleFloorProvider, SdkErrorCode.RADIO_MAP_UNAVAILABLE, "floor=${floor.floorId} reason=${outcome.reason}")
-                        return@launch
-                    }
-                    is BleRadioMap.Outcome.Ready -> {
-                        maps[key] = outcome.map
-                        startTracker(floor, floorIndex, outcome.map)
-                        return@launch
-                    }
-                }
+            val map = maps[key] ?: loadMap(fetch, floor, key) ?: return@launch
+            val t = try {
+                val source = makeMotion()
+                withContext(computeDispatcher) { BlePositionTracker(map, source) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                giveUpPositioning(floor, "start ${e.javaClass.simpleName}")
+                return@launch
             }
+            if (!isRunning || detectedFloor !== floor) return@launch
+            startTracker(floor, floorIndex, map, t)
         }
     }
 
-    private fun startTracker(floor: BleAnchorFloor, floorIndex: Int, map: BleRadioMap) {
-        val makeMotion = motion ?: return
-        var t: BlePositionTracker? = null
+    /** 전파지도를 받아 계산 모양으로 바꾼다. 못 쓰는 층이면 그 사실을 남기고 null. 통신·서버 문제면 층을 잡고 있는 동안 다시 받는다. */
+    private suspend fun loadMap(
+        fetch: suspend (buildingId: String, floorId: String) -> ResRadioMap?,
+        floor: BleAnchorFloor,
+        key: String,
+    ): BleRadioMap? {
+        var announcedRetry = false
+        while (currentCoroutineContext().isActive) {
+            // null = 잠깐의 통신·서버 문제 — 층을 잡고 있는 동안 다시 받아 본다.
+            val outcome: BleRadioMap.Outcome? = try {
+                val res = fetch(floor.buildingId, floor.floorId)
+                if (res == null) {
+                    BleRadioMap.Outcome.Unusable("no session")
+                } else {
+                    withContext(computeDispatcher) { BleRadioMap.from(res, floor.anchors) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiError.Network) {
+                null
+            } catch (e: ApiError.Server) {
+                null
+            } catch (e: Exception) {
+                // 옛 서버(404)·권한 밖의 층·읽을 수 없는 응답 — 다시 받아도 같다. 사유는 종류 이름만 남긴다.
+                BleRadioMap.Outcome.Unusable(e.javaClass.simpleName)
+            }
+            if (!isRunning || detectedFloor !== floor) return null
+            when (outcome) {
+                null -> {
+                    if (!announcedRetry) {
+                        announcedRetry = true
+                        log(LogLevel.WARN, SdkLocalized.t("ble.mapFetchRetry", floor.floorId))
+                    }
+                    delay(MAP_RETRY_MS)
+                }
+                is BleRadioMap.Outcome.Unusable -> {
+                    // 다시 받아도 같다 — 이 층은 층만 알린다. 다시 켜기 전까지 한 번만 남긴다(maps 에 null 로 적어 둔다).
+                    maps[key] = null
+                    log(LogLevel.WARN, SdkLocalized.t("ble.mapUnavailable", floor.floorId, outcome.reason))
+                    delegate?.onReport(this, SdkErrorCode.RADIO_MAP_UNAVAILABLE, "floor=${floor.floorId} reason=${outcome.reason}")
+                    return null
+                }
+                is BleRadioMap.Outcome.Ready -> {
+                    maps[key] = outcome.map
+                    return outcome.map
+                }
+            }
+        }
+        return null
+    }
+
+    /** 차려 둔 계산기를 켠다(센서 등록 — 메인). 켜다 실패하면 이 층은 층만 알린다. */
+    private fun startTracker(floor: BleAnchorFloor, floorIndex: Int, map: BleRadioMap, t: BlePositionTracker) {
         try {
-            t = BlePositionTracker(map, makeMotion())
             t.start()
         } catch (e: Exception) {
-            // 지도로 계산을 차리지 못했다(센서 포함) — 켜다 만 것을 끄고 이 층은 층만 알린다.
+            // 센서를 켜다 실패했다 — 켜다 만 것을 끄고 이 층은 층만 알린다.
             try {
-                t?.stop()
+                t.stop()
             } catch (ignored: Exception) {
             }
             giveUpPositioning(floor, "start ${e.javaClass.simpleName}")

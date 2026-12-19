@@ -91,4 +91,66 @@ class BleFloorDetectorTest {
         d.evaluate(400)
         assertEquals(none, d.evaluate(900))
     }
+
+    // ── 마스터(2026-12-19) ──
+
+    /** 두 층: 0층은 기기 2대(마스터 0번), 1층은 기기 8대(마스터 0번). */
+    private fun masterDetector(withMasters: Boolean) = BleFloorDetector(
+        intArrayOf(2, 8),
+        if (withMasters) intArrayOf(0, 0) else intArrayOf(BleFloorDetector.NONE, BleFloorDetector.NONE),
+    )
+
+    /** 내 층(0층) 2대가 -62 dBm, 위층(1층) 8대가 -85 dBm 으로 들린다. */
+    private fun hearUnevenFloors(d: BleFloorDetector) {
+        for (t in 0..3) {
+            val at = t * 500L
+            for (a in 0 until 2) d.onHit(0, a, -62, at)
+            for (a in 0 until 8) d.onHit(1, a, -85, at)
+            d.evaluate(at + 400)
+        }
+    }
+
+    @Test fun sumRule_leansToTheFloorWithMoreDevices() {
+        // 마스터가 없으면 예전 규칙(합) — 2 × 0.633 = 1.27 < 8 × 0.25 = 2.0 → 위층으로 잘못 정한다(마스터가 필요한 이유).
+        val d = masterDetector(withMasters = false)
+        hearUnevenFloors(d)
+        assertEquals(1, d.current)
+        assertEquals(false, d.byMaster)
+    }
+
+    @Test fun masterRule_picksTheFloorWhoseMasterIsStrongest() {
+        // 마스터끼리 겨룬다 — 0층 마스터 0.633 vs 1층 마스터 0.25 → 0층.
+        val d = masterDetector(withMasters = true)
+        hearUnevenFloors(d)
+        assertEquals(0, d.current)
+        assertEquals(true, d.byMaster)
+    }
+
+    @Test fun faintOtherFloorMaster_fallsBackToTheSumRule() {
+        // 1층 마스터만 바닥 너머로 약하게(-90 dBm = 0.17) 들리고, 0층은 마스터가 아닌 기기 둘이 세다 → 합 규칙으로 0층.
+        val d = BleFloorDetector(intArrayOf(3, 3), intArrayOf(2, 0))
+        for (t in 0..3) {
+            val at = t * 500L
+            d.onHit(0, 0, -55, at)
+            d.onHit(0, 1, -58, at)
+            d.onHit(1, 0, -90, at)
+            d.evaluate(at + 400)
+        }
+        assertEquals(false, d.byMaster)
+        assertEquals(0, d.current)
+    }
+
+    @Test fun walkingUpstairs_switchesWhenTheNewMasterClearlyWins() {
+        val d = masterDetector(withMasters = true)
+        hearUnevenFloors(d)
+        assertEquals(0, d.current)
+        // 계단을 올라 1층 마스터가 -55 dBm, 0층 마스터가 -88 dBm 이 된다.
+        for (t in 4..11) { // 앞 층 세기가 3초 창에서 빠진 뒤 두 번 이겨야 바뀐다
+            val at = t * 500L
+            d.onHit(0, 0, -88, at)
+            d.onHit(1, 0, -55, at)
+            d.evaluate(at + 400)
+        }
+        assertEquals(1, d.current)
+    }
 }

@@ -137,6 +137,8 @@ internal object SdkWiring {
             // 전파지도도 켤 때의 세션으로 받는다 — 세션이 없으면 null(층만 찾는다).
             radioMap = { buildingId, floorId -> OneS1ght.coordinatorRef?.api?.radioMap(buildingId, floorId) },
             motion = { GyroPdrTracker(ctx) },
+            // 전파지도·계산기 준비는 칸 수에 따라 수 초가 걸릴 수 있다 — 앱 화면 스레드 밖에서 한다.
+            computeDispatcher = Dispatchers.Default,
         ).also { it.logSink = { level, line -> OneS1ght.onDebugLog?.onLog(level, line) } }
     }
 
