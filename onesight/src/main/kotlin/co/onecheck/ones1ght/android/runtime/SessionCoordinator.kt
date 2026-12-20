@@ -33,6 +33,7 @@ package co.onecheck.ones1ght.android.runtime
 import co.onecheck.ones1ght.android.FloorSession
 import co.onecheck.ones1ght.android.SdkError
 import co.onecheck.ones1ght.android.ble.BleAnchorsReloadable
+import co.onecheck.ones1ght.android.ble.BleFloorProvider
 import co.onecheck.ones1ght.android.ble.BleRadioMapReload
 import co.onecheck.ones1ght.android.internal.Iso8601
 import co.onecheck.ones1ght.android.model.BleAnchorFloor
@@ -43,6 +44,7 @@ import co.onecheck.ones1ght.android.model.Coordinates
 import co.onecheck.ones1ght.android.model.Floor
 import co.onecheck.ones1ght.android.model.FloorLocators
 import co.onecheck.ones1ght.android.model.FloorState
+import co.onecheck.ones1ght.android.model.PositionSignal
 import co.onecheck.ones1ght.android.model.ReqVerify
 import co.onecheck.ones1ght.android.model.ReqZoneEvent
 import co.onecheck.ones1ght.android.model.ResSdkConfig
@@ -1116,7 +1118,10 @@ internal class SessionCoordinator(
         // 안드로이드 provider 는 층을 모를 수 있다(null) — 지정된 층으로 귀속한다. 그것도 없으면
         // floor_id 없이는 서버 계약이 성립하지 않으므로 싣지 않는다.
         val floor = floorId ?: floorState?.floorId ?: return
-        uploads.record(coordinates, floor, atMs)
+        // 어떤 신호로 잡은 좌표인가 — 낸 provider 로 점마다 정한다. BLE provider 만 "ble", 그 밖(내장 UWB·
+        // begin(provider) 로 넣은 것)은 "uwb" 다(주입 길은 지금 UWB 전용).
+        val signal = if (provider is BleFloorProvider) PositionSignal.BLE else PositionSignal.UWB
+        uploads.record(coordinates, floor, atMs, signal)
     }
 
     /** 존 판정 — 즉시 전송 (network 실패만 1회 재시도), triggers 는 호스트 콜백으로. DWELL 은 안 보낸다. */

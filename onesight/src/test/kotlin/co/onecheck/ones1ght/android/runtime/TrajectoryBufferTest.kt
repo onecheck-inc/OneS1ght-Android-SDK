@@ -2,6 +2,7 @@ package co.onecheck.ones1ght.android.runtime
 
 import co.onecheck.ones1ght.android.model.Coordinates
 import co.onecheck.ones1ght.android.model.PositionPoint
+import co.onecheck.ones1ght.android.model.PositionSignal
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,7 +15,7 @@ import org.junit.Test
 class TrajectoryBufferTest {
 
     private fun point(i: Int): PositionPoint =
-        PositionPoint(floorId = "F", coordinates = Coordinates(i.toDouble(), 0.0, 0.0), capturedAt = "t$i")
+        PositionPoint(floorId = "F", coordinates = Coordinates(i.toDouble(), 0.0, 0.0), capturedAt = "t$i", signal = PositionSignal.UWB)
 
     // maxBatch 단위로 잘라 여러 번 전송 (5개, 상한2 → 2+2+1)
     @Test fun flushChunksByMaxBatch() = runTest {

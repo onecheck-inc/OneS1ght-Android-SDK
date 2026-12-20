@@ -16,6 +16,7 @@ package co.onecheck.ones1ght.android.runtime
 import co.onecheck.ones1ght.android.internal.Iso8601
 import co.onecheck.ones1ght.android.model.Coordinates
 import co.onecheck.ones1ght.android.model.PositionPoint
+import co.onecheck.ones1ght.android.model.PositionSignal
 import co.onecheck.ones1ght.android.model.ReqPositionBulk
 import co.onecheck.ones1ght.android.network.ApiClient
 import kotlinx.coroutines.CancellationException
@@ -90,12 +91,17 @@ internal class UploadPipeline(
         flushJob = null
     }
 
-    /** 좌표 한 점. 다운샘플을 통과하면 쌓고, 임계에 닿으면(실패 뒤 대기 중이 아니면) 보낸다. */
-    fun record(coordinates: Coordinates, floorId: String, atMs: Long) {
+    /**
+     * 좌표 한 점. 다운샘플을 통과하면 쌓고, 임계에 닿으면(실패 뒤 대기 중이 아니면) 보낸다.
+     * [signal] 은 점에 붙어 버퍼에 남는다 — 엔진이 바뀐 뒤 옛 점이 다음 봉투로 가도 제 신호로 간다.
+     */
+    fun record(coordinates: Coordinates, floorId: String, atMs: Long, signal: PositionSignal) {
         owner() ?: return // 주인 없는 좌표는 쌓지 않는다 — 다음 프로필에 붙는다
         // ⚠️ 서버 전송분만 솎는다. 존 판정(provider 내부)은 원속도 그대로.
         if (!shouldRecord(atMs)) return
-        buffer.append(PositionPoint(floorId = floorId, coordinates = coordinates, capturedAt = Iso8601.format(atMs)))
+        buffer.append(
+            PositionPoint(floorId = floorId, coordinates = coordinates, capturedAt = Iso8601.format(atMs), signal = signal),
+        )
         // 임계값 전송 — 이미 예약됐거나 실패 뒤 대기 중이면 좌표마다 다시 걸지 않는다(iOS S5).
         if (buffer.count >= flushThreshold && !thresholdFlushPending && clock() >= positionRetryAt) {
             thresholdFlushPending = true

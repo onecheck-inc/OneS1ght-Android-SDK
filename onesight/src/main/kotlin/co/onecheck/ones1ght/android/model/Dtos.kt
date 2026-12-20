@@ -198,12 +198,23 @@ internal data class ReqZoneEvent(
     @SerialName("platform_name") val platformName: String,
 )
 
+/**
+ * 좌표를 어떤 신호로 잡았나 — points[] 의 `signal`. 서버는 이 두 값만 받는다(그 밖은 422). 필드가 없으면 서버가
+ * "uwb" 로 보지만(옛 SDK) 이 SDK 는 늘 싣는다. Vision 좌표와 합칠 때 신호별로 다루려고 점마다 붙인다(2026-12-20).
+ */
+@Serializable
+internal enum class PositionSignal {
+    @SerialName("uwb") UWB,
+    @SerialName("ble") BLE,
+}
+
 /** /positioning/logs 의 points[] 요소. */
 @Serializable
 internal data class PositionPoint(
     @SerialName("floor_id") val floorId: String,
     @Serializable(with = CoordinatesSerializer::class) val coordinates: Coordinates,
     @SerialName("captured_at") val capturedAt: String,
+    val signal: PositionSignal,
 )
 
 /** POST /positioning/logs — 좌표 벌크(봉투 1회 + points[] 반복, 요청당 ≤500). */
