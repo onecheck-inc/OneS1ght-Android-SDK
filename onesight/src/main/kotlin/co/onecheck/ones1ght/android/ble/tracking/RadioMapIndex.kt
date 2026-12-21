@@ -163,6 +163,9 @@ internal class RadioMapIndex private constructor(
                 .toIntArray()
         }
 
+        /** (칸 번호, 회차) → 하나의 키. 칸 번호 위 32비트·회차 아래 32비트로 묶는다 — 어느 칸 번호에서도 넘치거나 겹치지 않는다(iOS 와 같은 방식). */
+        internal fun cellRoundKey(gridNo: Int, round: Int): Long = (gridNo.toLong() shl 32) or (round.toLong() and 0xFFFF_FFFFL)
+
         fun cleanRssi(rssi: Int, hitCount: Int, rssiMax: Int, rssiMin: Int): Double {
             return if (hitCount >= 4) {
                 (rssi.toDouble() * hitCount - rssiMax - rssiMin) / (hitCount - 2.0)
@@ -557,13 +560,13 @@ internal class RadioMapIndex private constructor(
 
             val anglesByCellRound = HashMap<Long, MutableList<Double>>()
             for (r in usable) {
-                val key = r.gridNo.toLong() * 10 + r.scanRound
+                val key = cellRoundKey(r.gridNo, r.scanRound)
                 anglesByCellRound.getOrPut(key) { ArrayList() }.add(r.imuAngle)
             }
             val roundMedians = DoubleArray(4) { Double.NaN }
             for (rd in 1..4) {
                 val perCell = cells.mapNotNull { c ->
-                    anglesByCellRound[c.gridNo.toLong() * 10 + rd]?.let { circularMeanDeg(it) }
+                    anglesByCellRound[cellRoundKey(c.gridNo, rd)]?.let { circularMeanDeg(it) }
                 }
                 if (perCell.isNotEmpty()) roundMedians[rd - 1] = circularMedianDeg(perCell)
             }

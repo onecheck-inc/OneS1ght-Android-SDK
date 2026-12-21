@@ -9,6 +9,7 @@ package co.onecheck.ones1ght.android.ble
 //    Android 12(API 31) 이상은 BLUETOOTH_SCAN + 정밀 위치, 그 아래는 정밀 위치다.
 //  · 기기의 위치 서비스가 꺼져 있어도 시작하지 않는다 — 스캔은 걸리지만 OS 가 결과를 하나도 주지 않아,
 //    그대로 두면 「층을 못 찾음」 으로만 보인다.
+//  · 어떤 예외도 앱으로 내보내지 않는다 — 시작은 사유(Start)로 바꿔 돌려주고, 콜백은 그 광고만 버린다.
 //
 
 import android.Manifest
@@ -57,8 +58,22 @@ internal class AndroidBleScanner(private val context: Context) : BleScanner {
 
     private var callback: ScanCallback? = null
 
+    /**
+     * 확인과 시작 사이에 Bluetooth 가 꺼지면 OS 의 startScan 이 IllegalStateException 을 던진다(권한 회수면 SecurityException).
+     * 어느 예외도 앱으로 내보내지 않고 사유로 바꾼다.
+     */
+    override fun start(onAdvert: (BleAdvert) -> Unit, onFailed: (errorCode: Int) -> Unit): BleScanner.Start = try {
+        startOrReason(onAdvert, onFailed)
+    } catch (e: SecurityException) {
+        BleScanner.Start.PERMISSION_DENIED
+    } catch (e: IllegalStateException) {
+        BleScanner.Start.BLUETOOTH_OFF
+    } catch (e: Exception) {
+        BleScanner.Start.UNSUPPORTED
+    }
+
     @SuppressLint("MissingPermission") // 바로 위에서 확인한다(hasScanPermission)
-    override fun start(onAdvert: (BleAdvert) -> Unit, onFailed: (errorCode: Int) -> Unit): BleScanner.Start {
+    private fun startOrReason(onAdvert: (BleAdvert) -> Unit, onFailed: (errorCode: Int) -> Unit): BleScanner.Start {
         stop()
         if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)) return BleScanner.Start.UNSUPPORTED
         val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
@@ -68,15 +83,23 @@ internal class AndroidBleScanner(private val context: Context) : BleScanner {
         if (!isLocationOn()) return BleScanner.Start.LOCATION_OFF
         val scanner = adapter.bluetoothLeScanner ?: return BleScanner.Start.BLUETOOTH_OFF
 
+        // 콜백은 앱의 메인 스레드에서 돈다 — 여기서 던지면 앱이 죽는다. 그 광고(그 알림)만 버린다.
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
-                if (callback === this) onAdvert(result.toAdvert())
+                if (callback !== this) return
+                try {
+                    onAdvert(result.toAdvert())
+                } catch (e: Exception) {
+                }
             }
 
             override fun onScanFailed(errorCode: Int) {
                 if (callback !== this) return
                 callback = null
-                onFailed(errorCode)
+                try {
+                    onFailed(errorCode)
+                } catch (e: Exception) {
+                }
             }
         }
         // 확장 광고·모든 PHY 까지 받는다 — 옛 방식(legacy)만 받으면 확장 광고로만 나오는 기기가 통째로 빠진다.
@@ -85,13 +108,9 @@ internal class AndroidBleScanner(private val context: Context) : BleScanner {
             .setLegacy(false)
             .setPhy(ScanSettings.PHY_LE_ALL_SUPPORTED)
             .build()
-        return try {
-            scanner.startScan(null, settings, cb)
-            callback = cb
-            BleScanner.Start.OK
-        } catch (e: SecurityException) {
-            BleScanner.Start.PERMISSION_DENIED
-        }
+        scanner.startScan(null, settings, cb)
+        callback = cb
+        return BleScanner.Start.OK
     }
 
     @SuppressLint("MissingPermission")

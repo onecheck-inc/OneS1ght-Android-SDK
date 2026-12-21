@@ -16,6 +16,9 @@ package co.onecheck.ones1ght.android.ble
 //    `onPosition` 으로 도면 좌표를 올린다 — 이것도 UWB 엔진이 좌표를 올리는 것과 같은 길이다. 전파지도가 없거나
 //    쓸 수 없는 층에서는 층만 알리고 그 사실을 한 번 남긴다(E3010). 층을 잃으면 계산도 멈춘다.
 //  · 좌표 계산이 예외로 멈추거나 숫자가 아닌 값을 내도 앱으로 번지지 않는다 — 그 층의 좌표만 끄고(E3010) 층은 계속 알린다.
+//  · **어떤 예외도 앱으로 내보내지 않는다**(SDK 는 남의 앱 안에서 돈다 — 기능이 멈추는 것은 괜찮아도 앱이 죽으면 안 된다).
+//    밖에서 들어오는 길(시작·멈춤·스캔 콜백·판정·계산 고리·전파지도 준비·콘솔 변경 반영)과 앱 쪽으로 나가는 길(delegate·로그)을
+//    모두 [guard] 로 감싸 그 일만 건너뛰고 자리마다 한 번 남긴다. 그래도 새는 코루틴 예외는 [scope] 의 처리기가 받는다.
 //  · **구역 이벤트는 내지 않는다.**
 //  · 상태는 코어 디스패처(메인) 한 스레드에서만 만진다. 스캔 콜백도 메인으로 온다.
 //
@@ -33,6 +36,7 @@ import co.onecheck.ones1ght.android.runtime.LogLevel
 import co.onecheck.ones1ght.android.runtime.SdkErrorCode
 import co.onecheck.ones1ght.android.runtime.SdkLocalized
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -42,6 +46,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Collections
 
 /** 등록 목록을 다시 읽을 때 받아 둔 전파지도를 어떻게 할지. iOS `BleRadioMapReload` 와 같다. */
 internal enum class BleRadioMapReload {
@@ -107,7 +112,11 @@ internal class BleFloorProvider(
     override var isPaused: Boolean = false
         private set
 
-    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    /** 예상 못 한 예외를 남긴 자리 — 자리마다 한 번만 남긴다([unexpected]). */
+    private val unexpectedAt: MutableSet<String> = Collections.synchronizedSet(HashSet())
+
+    // 처리기 = 마지막 그물: 여기 코루틴에서 잡히지 않은 예외(전파지도 준비 중 Error 포함)가 앱의 스레드로 나가 앱을 죽이지 않게.
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher + CoroutineExceptionHandler { _, e -> unexpected("job", e) })
     private var loop: Job? = null
     private var floors: List<BleAnchorFloor> = emptyList()
     private var matcher: BleAnchorMatcher? = null
@@ -158,6 +167,19 @@ internal class BleFloorProvider(
 
     override fun start() {
         if (isRunning) return
+        try {
+            startScanning()
+        } catch (e: Exception) {
+            // 예상 못 한 예외 — 켜다 만 것을 내려놓고 멈춘 것으로 알린다(다시 켜 봐도 같을 수 있어 재시도하지 않는다).
+            unexpected("start", e)
+            isRunning = false
+            guard("start") { scanner.stop() }
+            clear()
+            fail(SdkErrorCode.FLOOR_NOT_DETECTED, "ble start error=${e.javaClass.simpleName}", retryable = false)
+        }
+    }
+
+    private fun startScanning() {
         val (list, withoutMac) = usable(anchors())
         if (list.isEmpty()) {
             // 등록된 기기가 없으면 층을 고를 근거가 없다 — 다시 켜 봐도 같다.
@@ -191,7 +213,7 @@ internal class BleFloorProvider(
         loop = scope.launch {
             while (isActive) {
                 delay(BleFloorDetector.EVALUATE_EVERY_MS)
-                evaluate()
+                guard("evaluate") { evaluate() }
             }
         }
     }
@@ -203,7 +225,7 @@ internal class BleFloorProvider(
     override fun stop() {
         if (!isRunning) return
         isRunning = false
-        scanner.stop()
+        guard("stop") { scanner.stop() }
         clear()
         loseFloor()
     }
@@ -217,7 +239,10 @@ internal class BleFloorProvider(
         isPaused = false
     }
 
-    private fun onAdvert(adv: BleAdvert) {
+    /** 스캔 콜백 — 들어온 광고로 무엇이 깨져도 앱으로 내보내지 않는다(그 광고만 건너뛴다). */
+    private fun onAdvert(adv: BleAdvert) = guard("advert") { handleAdvert(adv) }
+
+    private fun handleAdvert(adv: BleAdvert) {
         if (!isRunning) return
         val m = matcher ?: return
         val hits = m.match(adv)
@@ -232,8 +257,8 @@ internal class BleFloorProvider(
             detector?.onHit(hit.floor, hit.anchor, adv.rssi, now)
             heard.add(hit.floor.toLong() shl 32 or hit.anchor.toLong())
             if (hit.floor == trackerFloor) {
-                val floor = floors[hit.floor]
-                val anchor = floor.anchors[hit.anchor]
+                val floor = floors.getOrNull(hit.floor) ?: continue
+                val anchor = floor.anchors.getOrNull(hit.anchor) ?: continue
                 try {
                     trackerMap?.let { tracker?.onPacket(it.anchorIndex(anchor.id), adv.atMs, adv.rssi, now) }
                 } catch (e: Exception) {
@@ -254,7 +279,7 @@ internal class BleFloorProvider(
             endPositioning() // 층이 바뀌었거나 잃었다 — 앞 층의 계산은 끝낸다
             if (floor != null) {
                 log(LogLevel.INFO, SdkLocalized.t("ble.floorDetected", floor.floorId) + if (d.byMaster) " (master)" else "")
-                delegate?.onFloorDetected(this, floor.floorId)
+                emitFloor(floor.floorId)
                 beginPositioning(floor)
             } else {
                 // 잡았던 층의 기기가 더 안 들린다 — 다시 찾는다.
@@ -264,8 +289,7 @@ internal class BleFloorProvider(
         if (floor == null && !warnedNotDetected && now - searchingSinceMs >= FLOOR_DETECT_DELAY_MS) {
             // 한 번만 알린다 — 같은 줄이 로그를 덮지 않게.
             warnedNotDetected = true
-            delegate?.onReport(
-                this,
+            report(
                 SdkErrorCode.FLOOR_NOT_DETECTED,
                 "ble anchors=${floors.sumOf { it.anchors.size }} heard=${heard.size} after=${FLOOR_DETECT_DELAY_MS / 1000}s",
             )
@@ -289,7 +313,7 @@ internal class BleFloorProvider(
         searchingSinceMs = now
         warnedNotDetected = false
         log(LogLevel.WARN, SdkLocalized.t("ble.floorLost"))
-        delegate?.onFloorDetected(this, null)
+        emitFloor(null)
     }
 
     /**
@@ -301,7 +325,7 @@ internal class BleFloorProvider(
         if (!macMismatchReported.add(anchor.id)) return
         val heardAt = adv.address ?: "?"
         log(LogLevel.WARN, SdkLocalized.t("ble.macMismatch", anchor.name, heardAt))
-        delegate?.onReport(this, SdkErrorCode.BLE_DEVICE_UNVERIFIED, "name=${anchor.name} reason=mac_mismatch heard=$heardAt")
+        report(SdkErrorCode.BLE_DEVICE_UNVERIFIED, "name=${anchor.name} reason=mac_mismatch heard=$heardAt")
     }
 
     /** 스캔이 도중에 죽었다 — 정리하고 코어에 알린다(코어가 잠시 뒤 다시 켜 본다). */
@@ -310,7 +334,7 @@ internal class BleFloorProvider(
         isRunning = false
         clear()
         loseFloor()
-        delegate?.onStoppedUnexpectedly(this, retryable = true, context = "ble scan failed code=$errorCode")
+        guard("delegate") { delegate?.onStoppedUnexpectedly(this, retryable = true, context = "ble scan failed code=$errorCode") }
     }
 
     // MARK: - 좌표
@@ -328,20 +352,28 @@ internal class BleFloorProvider(
         val key = key(floor)
         // null 로 적어 둔 층 = 좌표를 낼 수 없다(콘솔에서 바뀌어 지도를 버리기 전까지 다시 걸지 않는다 — [maps]).
         if (maps.containsKey(key) && maps[key] == null) return
-        mapJob = scope.launch {
-            val map = maps[key] ?: loadMap(fetch, floor, key) ?: return@launch
-            val t = try {
-                val source = makeMotion()
-                withContext(computeDispatcher) { BlePositionTracker(map, source) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                giveUpPositioning(floor, "start ${e.javaClass.simpleName}")
-                return@launch
-            }
-            if (!isRunning || detectedFloor != floor) return@launch
-            startTracker(floor, map, t)
+        mapJob = scope.launch { guard("map") { prepareTracker(floor, fetch, makeMotion, key) } }
+    }
+
+    /** [beginPositioning] 의 본체 — 지도를 (없으면 받아서) 계산기를 차리고 켠다. */
+    private suspend fun prepareTracker(
+        floor: BleAnchorFloor,
+        fetch: suspend (buildingId: String, floorId: String) -> ResRadioMap?,
+        makeMotion: () -> MotionSource,
+        key: String,
+    ) {
+        val map = maps[key] ?: loadMap(fetch, floor, key) ?: return
+        val t = try {
+            val source = makeMotion()
+            withContext(computeDispatcher) { BlePositionTracker(map, source) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            giveUpPositioning(floor, "start ${e.javaClass.simpleName}")
+            return
         }
+        if (!isRunning || detectedFloor != floor) return
+        startTracker(floor, map, t)
     }
 
     /** 전파지도를 받아 계산 모양으로 바꾼다. 못 쓰는 층이면 그 사실을 남기고 null. 통신·서버 문제면 층을 잡고 있는 동안 다시 받는다. */
@@ -383,7 +415,7 @@ internal class BleFloorProvider(
                     // 다시 받아도 같다 — 이 층은 층만 알린다. 지도를 버리기 전까지 한 번만 남긴다(maps 에 null 로 적어 둔다).
                     maps[key] = null
                     log(LogLevel.WARN, SdkLocalized.t("ble.mapUnavailable", floor.floorId, outcome.reason))
-                    delegate?.onReport(this, SdkErrorCode.RADIO_MAP_UNAVAILABLE, "floor=${floor.floorId} reason=${outcome.reason}")
+                    report(SdkErrorCode.RADIO_MAP_UNAVAILABLE, "floor=${floor.floorId} reason=${outcome.reason}")
                     return null
                 }
                 is BleRadioMap.Outcome.Ready -> {
@@ -420,7 +452,7 @@ internal class BleFloorProvider(
         tickJob = scope.launch {
             while (isActive) {
                 delay(BlePositionTracker.TICK_MS)
-                tick(floor)
+                guard("tick") { tick(floor) }
             }
         }
     }
@@ -441,7 +473,7 @@ internal class BleFloorProvider(
                 return
             }
             // 높이는 재지 않는다 — 0 으로 둔다.
-            if (!isPaused) delegate?.onPosition(this, Coordinates(fix.x, fix.y, 0.0), floor.floorId, wallClockMs())
+            if (!isPaused) guard("delegate") { delegate?.onPosition(this, Coordinates(fix.x, fix.y, 0.0), floor.floorId, wallClockMs()) }
         }
         // 스캔 감시는 여기가 아니라 층 판정 고리([checkScan])에서 한다 — 두 곳에서 보면 두 번 다시 건다.
     }
@@ -470,7 +502,7 @@ internal class BleFloorProvider(
         endPositioning()
         maps[key(floor)] = null
         log(LogLevel.WARN, SdkLocalized.t("ble.mapUnavailable", floor.floorId, reason))
-        delegate?.onReport(this, SdkErrorCode.RADIO_MAP_UNAVAILABLE, "floor=${floor.floorId} reason=$reason")
+        report(SdkErrorCode.RADIO_MAP_UNAVAILABLE, "floor=${floor.floorId} reason=$reason")
     }
 
     // MARK: - 콘솔 변경 반영 (BleAnchorsReloadable)
@@ -486,12 +518,14 @@ internal class BleFloorProvider(
      *   수 있다). [BleRadioMapReload.REFETCH] 면 잡은 층의 좌표 계산을 끝내고 전파지도를 다시 받아 새로 시작한다.
      * - 목록이 비었으면 처음 켤 때 기기가 없는 것과 같이 멈춘다(`ble anchors=0`).
      */
-    override fun reloadAnchors(radioMaps: BleRadioMapReload) {
+    override fun reloadAnchors(radioMaps: BleRadioMapReload) = guard("reload") { reload(radioMaps) }
+
+    private fun reload(radioMaps: BleRadioMapReload) {
         if (!isRunning) return
         val (list, withoutMac) = usable(anchors())
         if (list.isEmpty()) {
             isRunning = false
-            scanner.stop()
+            guard("stop") { scanner.stop() }
             clear()
             maps.clear() // 등록 기기가 다 지워졌다 — 받아 둔 지도는 쓸 데가 없다
             loseFloor()
@@ -623,16 +657,45 @@ internal class BleFloorProvider(
     private fun loseFloor() {
         if (detectedFloor == null) return
         detectedFloor = null
-        delegate?.onFloorDetected(this, null)
+        emitFloor(null)
     }
 
     private fun fail(code: SdkErrorCode, context: String, retryable: Boolean) {
-        delegate?.onReport(this, code, context)
-        delegate?.onStoppedUnexpectedly(this, retryable, context)
+        report(code, context)
+        guard("delegate") { delegate?.onStoppedUnexpectedly(this, retryable, context) }
     }
 
+    // MARK: - 앱으로 나가는 길 — 앱 훅이 던져도 여기서 끝난다
+
+    private fun emitFloor(floorId: String?) = guard("delegate") { delegate?.onFloorDetected(this, floorId) }
+
+    private fun report(code: SdkErrorCode, context: String) = guard("delegate") { delegate?.onReport(this, code, context) }
+
     private fun log(level: LogLevel, line: String) {
-        logSink?.invoke(level, line)
+        try {
+            logSink?.invoke(level, line)
+        } catch (e: Exception) {
+            // 로그 훅(앱 코드)이 던졌다 — 로그 한 줄만 버린다(여기서 또 남기면 같은 훅을 다시 부른다).
+        }
+    }
+
+    /**
+     * 예상 못 한 예외를 앱으로 내보내지 않는다 — [block] 만 건너뛰고 자리([where])마다 한 번 남긴다. 취소는 그대로 넘긴다.
+     * 바깥 값(등록 목록·스캔 결과·전파지도·센서)이나 앱 훅 때문에 SDK 기능이 멈추는 것은 괜찮아도 앱이 죽으면 안 된다.
+     */
+    private inline fun guard(where: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            unexpected(where, e)
+        }
+    }
+
+    private fun unexpected(where: String, e: Throwable) {
+        if (!unexpectedAt.add(where)) return
+        log(LogLevel.ERROR, "ble: unexpected ${e.javaClass.simpleName} at $where — skipped")
     }
 
     internal companion object {

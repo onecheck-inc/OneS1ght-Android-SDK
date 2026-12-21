@@ -85,20 +85,24 @@ class PositionSignalTest {
             wallClockMs = { BASE_MS + testScheduler.currentTime },
         )
         val c = with(fx) { started(ble, flushThreshold = 1_000) }
-        // 0.1초씩 흘리며 0.2초마다 칸 (6.5, 1.5) 자리의 세기를 네 기기에서 들려 준다(BleFloorProviderTest 와 같다).
-        for (n in 0 until 250) {
-            if (n % 2 == 0) for (d in RadioMapFixture.devices) scanner.hear(d.mac, RadioMapFixture.rssiAt(d, 6.5, 1.5))
-            step(100)
+        // provider 의 판정·계산 고리가 가상 시계에 걸려 있다 — 확인이 실패해도 끄지 않으면 runTest 가 끝없이 시간을 돌린다.
+        try {
+            // 0.1초씩 흘리며 0.2초마다 칸 (6.5, 1.5) 자리의 세기를 네 기기에서 들려 준다(BleFloorProviderTest 와 같다).
+            for (n in 0 until 250) {
+                if (n % 2 == 0) for (d in RadioMapFixture.devices) scanner.hear(d.mac, RadioMapFixture.rssiAt(d, 6.5, 1.5))
+                step(100)
+            }
+            assertTrue("BLE 좌표가 나와야 한다", ble.isPositioning && c.pendingCount > 0)
+
+            c.flush()
+
+            val signals = sentSignals().flatten()
+            assertTrue(signals.isNotEmpty())
+            assertEquals(setOf<String?>("ble"), signals.toSet())
+        } finally {
+            c.stop()
+            c.teardown()
         }
-        assertTrue("BLE 좌표가 나와야 한다", ble.isPositioning && c.pendingCount > 0)
-
-        c.flush()
-
-        val signals = sentSignals().flatten()
-        assertTrue(signals.isNotEmpty())
-        assertEquals(setOf<String?>("ble"), signals.toSet())
-        c.stop()
-        c.teardown()
     }
 
     /**

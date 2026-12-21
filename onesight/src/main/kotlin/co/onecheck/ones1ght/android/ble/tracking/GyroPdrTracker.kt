@@ -263,9 +263,17 @@ internal class GyroPdrTracker(context: Context) : SensorEventListener, MotionSou
         if (!headingConfirmed) headingConfirmed = true
     }
 
+    // 센서 콜백은 앱의 스레드에서 돈다 — 여기서 던지면 앱이 죽는다. 기기마다 다른 센서 값(길이·NaN)으로 무엇이 깨져도
+    // 그 표본 하나만 버린다(걸음·방향이 잠깐 덜 정확해질 뿐이다).
     override fun onSensorChanged(event: SensorEvent?) {
-        event ?: return
-        when (event.sensor.type) {
+        try {
+            onSample(event ?: return)
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun onSample(event: SensorEvent) {
+        when (event.sensor?.type) {
             Sensor.TYPE_GAME_ROTATION_VECTOR -> {
                 SensorManager.getRotationMatrixFromVector(gameR, event.values)
                 hasGameR = true
@@ -300,7 +308,8 @@ internal class GyroPdrTracker(context: Context) : SensorEventListener, MotionSou
     }
 
     private fun onAccel(event: SensorEvent) {
-        val v = event.values
+        val v = event.values ?: return
+        if (v.size < 3) return
         val r = when {
             hasGameR -> gameR
             hasMagR -> magR
