@@ -140,6 +140,48 @@ class BleFloorDetectorTest {
         assertEquals(0, d.current)
     }
 
+    /**
+     * 마스터를 일부 층에만 정했다(리뷰 ④) — 1층(0번) 마스터 없음·기기 8대가 -60 dBm, 2층(1번) 마스터가 -80 dBm(0.33 ≥ 0.3).
+     * 예전엔 마스터끼리 겨뤄 1층 점수가 0 이라 2층으로 갔다. 마스터 없는 층이 들리면 합 규칙 — 8 × 0.67 = 5.3 > 0.33 → 1층.
+     */
+    @Test fun floorWithoutMasterIsHeard_usesTheSumRule() {
+        val d = BleFloorDetector(intArrayOf(8, 2), intArrayOf(BleFloorDetector.NONE, 0))
+        for (t in 0..3) {
+            val at = t * 500L
+            for (a in 0 until 8) d.onHit(0, a, -60, at)
+            d.onHit(1, 0, -80, at)
+            d.evaluate(at + 400)
+        }
+        assertEquals(false, d.byMaster)
+        assertEquals(0, d.current)
+    }
+
+    /** 마스터 없는 층이 들리지 않으면(합 점수 0) 마스터 판정 그대로다 — 마스터 있는 층끼리 마스터로 겨룬다. */
+    @Test fun floorWithoutMasterIsSilent_mastersStillDecide() {
+        val d = BleFloorDetector(intArrayOf(2, 8, 4), intArrayOf(0, 0, BleFloorDetector.NONE))
+        for (t in 0..3) {
+            val at = t * 500L
+            for (a in 0 until 2) d.onHit(0, a, -62, at)
+            for (a in 0 until 8) d.onHit(1, a, -85, at)
+            d.evaluate(at + 400)
+        }
+        assertEquals(true, d.byMaster)
+        assertEquals(0, d.current)
+    }
+
+    /** 모든 층이 마스터를 가졌으면 예전과 같다 — 한 층의 마스터가 안 들리고 다른 기기만 들려도 마스터끼리 겨룬다. */
+    @Test fun everyFloorHasAMaster_behavesAsBefore() {
+        val d = BleFloorDetector(intArrayOf(2, 8), intArrayOf(0, 0))
+        for (t in 0..3) {
+            val at = t * 500L
+            d.onHit(0, 0, -62, at)
+            for (a in 1 until 8) d.onHit(1, a, -60, at) // 1번 층은 마스터(0번)를 뺀 7대가 세게 들린다
+            d.evaluate(at + 400)
+        }
+        assertEquals(true, d.byMaster)
+        assertEquals("마스터 점수로 — 1번 층 마스터가 안 들리면 0점", 0, d.current)
+    }
+
     @Test fun walkingUpstairs_switchesWhenTheNewMasterClearlyWins() {
         val d = masterDetector(withMasters = true)
         hearUnevenFloors(d)

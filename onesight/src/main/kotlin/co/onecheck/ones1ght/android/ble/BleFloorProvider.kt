@@ -6,7 +6,7 @@ package co.onecheck.ones1ght.android.ble
 //
 //  · 재료는 콘솔에 등록된 고정 BLE 기기 목록이다(SessionCoordinator.bleAnchorFloors — 초기화·begin 때 받고, 콘솔에서 바뀌면
 //    다시 받는다). MAC 으로만 맞춘다 — MAC 을 읽을 수 없는 등록 기기는 맞추지 않는다([BleAnchorMatcher]).
-//    디바이스 이름은 같은데 등록 MAC 과 다른 주소로 들리면 맞추지 않고 기기마다 한 번 알린다(E3011 · reason=mac_mismatch).
+//    디바이스 이름은 같은데 어느 등록 MAC 으로도 안 맞는 주소로 들리면 맞추지 않고 기기마다 한 번 알린다(E3011 · reason=mac_mismatch).
 //  · 콘솔에서 기기·마스터·전파지도를 바꾸면 앱을 다시 켜지 않아도 반영한다 — 코디네이터가 `ble.changed`·재동기화 때
 //    [reloadAnchors] 를 부른다. 스캔은 끊지 않고 가림·층 고름만 새로 만들며, 좌표 계산은 필요할 때만 다시 차린다.
 //  · 층: 스캔([BleScanner]) → 등록 기기인지 가림([BleAnchorMatcher]) → 층 고름([BleFloorDetector] — 층마다 지정한
@@ -259,7 +259,7 @@ internal class BleFloorProvider(
     }
 
     /**
-     * 디바이스 이름은 등록 기기와 같은데 그 기기의 MAC 으로는 안 맞는 광고를 들었다 — 맞추지 않고, 기기마다 한 번 알린다(E3011).
+     * 디바이스 이름은 등록 기기와 같은데 어느 등록 기기와도 MAC 으로 안 맞는 광고를 들었다 — 맞추지 않고, 기기마다 한 번 알린다(E3011).
      * 기기 MAC 이 바뀌었거나(재부팅 등) 누가 흉내 내는 것이다. 관리자가 콘솔 로그에서 보고 MAC 을 고치거나 현장을 본다.
      */
     private fun reportMacMismatch(hit: BleAnchorMatcher.Hit, adv: BleAdvert) {

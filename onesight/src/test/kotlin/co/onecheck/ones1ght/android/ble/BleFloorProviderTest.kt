@@ -213,6 +213,31 @@ class BleFloorProviderTest {
         assertTrue(recorder.reports.isEmpty())
     }
 
+    /** 같은 디바이스 이름이 다른 층에도 등록돼 있어도, 제 MAC 으로 들린 광고 때문에 다른 층 기기를 E3011 로 알리지 않는다(리뷰 ③). */
+    @Test fun sameNameOnTwoFloors_heardFromItsOwnMac_isNotReported() {
+        val p = provider(
+            listOf(
+                BleAnchorFloor("b-1", "3", listOf(BleAnchor(1, "Lobby", "02:00:00:00:03:01"))),
+                BleAnchorFloor("b-1", "4", listOf(BleAnchor(3, "Lobby", "02:00:00:00:04:01"))),
+            ),
+        )
+        p.start()
+        repeat(4) {
+            scanner.hear("02:00:00:00:03:01", "Lobby")
+            scheduler.advanceTimeBy(500)
+            scheduler.runCurrent()
+        }
+        assertEquals(listOf<String?>("3"), recorder.floors)
+        assertTrue("mac_mismatch 오탐이 없어야 한다: ${recorder.reports}", recorder.reports.isEmpty())
+
+        scanner.hear("02:00:00:00:99:99", "Lobby") // 어느 등록 MAC 과도 안 맞으면 그 이름의 기기 둘 다 알린다
+        assertEquals(
+            listOf("name=Lobby reason=mac_mismatch heard=02:00:00:00:99:99"),
+            recorder.reports.map { it.second }.distinct(),
+        )
+        assertEquals(2, recorder.reports.size)
+    }
+
     /** 마스터(2026-12-19) — 기기가 많은 층으로 쏠리지 않고 마스터가 센 층을 고른다(iOS 와 같은 숫자). */
     @Test fun masterDecidesTheFloorOverAFloorWithMoreDevices() {
         val mine = BleAnchorFloor("b-1", "3", listOf(BleAnchor(1, "M3", "02:00:00:00:03:01", isMaster = true), BleAnchor(2, "B", "02:00:00:00:03:02")))

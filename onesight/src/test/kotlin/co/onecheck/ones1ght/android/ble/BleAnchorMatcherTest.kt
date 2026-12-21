@@ -71,15 +71,29 @@ class BleAnchorMatcherTest {
         assertEquals(listOf(0 to 2, 1 to 0), matcher.nameMismatches(shared, matcher.match(shared)).pairs())
     }
 
-    /** MAC 으로 맞은 기기는 이름이 같아도 어긋남이 아니다. 다른 기기의 이름을 달고 오면 그 다른 기기는 어긋남이다. */
-    @Test fun nameMismatches_skipTheDeviceThatMatchedByMac() {
+    /** MAC 으로 맞은 광고는 어긋남이 아니다 — 이름이 같은 기기든, 다른 등록 기기의 이름을 달고 왔든. */
+    @Test fun nameMismatches_areEmptyOnceTheAdvertMatchedByMac() {
         val own = advert(address = "02:00:00:00:00:A1", name = "Anchor A")
         assertEquals(listOf(0 to 0), matcher.match(own).pairs())
         assertTrue(matcher.nameMismatches(own, matcher.match(own)).isEmpty())
 
         val borrowed = advert(address = "02:00:00:00:00:A1", name = "Display One")
         assertEquals("주소가 이름보다 먼저다", listOf(0 to 0), matcher.match(borrowed).pairs())
-        assertEquals(listOf(0 to 1), matcher.nameMismatches(borrowed, matcher.match(borrowed)).pairs())
+        assertTrue(matcher.nameMismatches(borrowed, matcher.match(borrowed)).isEmpty())
+    }
+
+    /**
+     * 같은 이름이 두 층에 등록돼 있을 때 한쪽이 제 MAC 으로 들리면 다른 층의 같은 이름 기기를 어긋났다고 하지 않는다 —
+     * 예전엔 2층 「Shared Name」이 제 MAC 으로 들릴 때마다 1층 「Shared Name」을 mac_mismatch 로 알렸다(리뷰 ③).
+     */
+    @Test fun sharedNameOnAnotherFloor_isNotAMismatch_whenOneMatchedByMac() {
+        val upstairs = advert(address = "02:00:00:00:00:B1", name = "Shared Name")
+        assertEquals(listOf(1 to 0), matcher.match(upstairs).pairs())
+        assertTrue(matcher.nameMismatches(upstairs, matcher.match(upstairs)).isEmpty())
+
+        val inData = advert(name = "shared name", blocks = arrayOf(bytes(0x02, 0x00, 0x00, 0x00, 0x00, 0xA3)))
+        assertEquals("광고 안 MAC 으로 맞아도 같다", listOf(0 to 2), matcher.match(inData).pairs())
+        assertTrue(matcher.nameMismatches(inData, matcher.match(inData)).isEmpty())
     }
 
     /** MAC 을 읽을 수 없는 등록 기기는 맞추지도, 이름을 보지도 않는다. */
