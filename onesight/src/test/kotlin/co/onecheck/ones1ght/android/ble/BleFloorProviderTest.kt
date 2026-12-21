@@ -549,6 +549,23 @@ class BleFloorProviderTest {
         assertEquals(listOf("3", null, "3"), recorder.floors)
     }
 
+    /**
+     * 앱이 begin() 으로 직접 켤 때는 받아 둔 전파지도를 버리고 새로 받는다 — 측위를 끈 동안 콘솔에서 바뀐 맞춤 위치·정북을
+     * 놓치지 않게(그 사이 ble.changed 는 버려진다). 돌고 있을 때 부르면 아무것도 버리지 않는다.
+     */
+    @Test fun forgetRadioMaps_onExplicitBegin_fetchesAgain() {
+        val p = positioningProvider()
+        p.start()
+        standAt(6.5, 1.5, 10_000)
+        p.forgetRadioMaps() // 도는 중 — 버리지 않는다
+        p.stop()
+        p.forgetRadioMaps() // begin() 이 부르는 자리
+        p.start()
+        standAt(6.5, 1.5, 10_000)
+        assertEquals("직접 켜면 전파지도를 다시 받는다", 2, fetches.size)
+        assertTrue(p.isPositioning)
+    }
+
     /** 쓸 수 없다고 적어 둔 층도 멈췄다 켜면 그대로다 — 다시 묻지도, E3010 을 또 남기지도 않는다. */
     @Test fun stop_thenStart_keepsAFloorWithoutAMapAsIs() {
         mapAnswer = { ResRadioMap(buildingId = "b-1", floorId = "3", hasMap = false) }

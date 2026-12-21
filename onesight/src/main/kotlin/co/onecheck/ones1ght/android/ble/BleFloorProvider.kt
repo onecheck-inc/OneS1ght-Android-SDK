@@ -222,6 +222,15 @@ internal class BleFloorProvider(
      * 멈춘다(앱의 end()·배경으로 내려감). 받아 둔 전파지도는 둔다 — 다시 켜면 지도를 다시 받거나 다시 정리하지 않는다(계산기만 새로).
      * 잡았던 층은 잃었다고 알린다 — 내장 UWB provider 가 멈출 때(엔진 정지 뒤 finishStopped → onFloorDetected(null))와 같다.
      */
+    /**
+     * 받아 둔 전파지도를 모두 버린다 — 앱이 [co.onecheck.ones1ght.android.FloorSession.begin] 으로 직접 켤 때만 부른다(멈춰 있을 때만).
+     * 측위를 끈 동안 온 `ble.changed` 는 코디네이터가 버리므로, 그 사이 콘솔에서 전파지도만 바꿨으면(맞춤 위치·정북) 들고 있던
+     * 지도가 옛것이다. 앱이 배경에 다녀오는 멈춤·켜기는 이걸 부르지 않아 지도를 다시 받지 않는다.
+     */
+    fun forgetRadioMaps() = guard("forgetMaps") {
+        if (!isRunning) maps.clear()
+    }
+
     override fun stop() {
         if (!isRunning) return
         isRunning = false
