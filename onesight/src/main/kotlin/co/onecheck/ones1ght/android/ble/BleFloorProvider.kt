@@ -123,7 +123,13 @@ internal class BleFloorProvider(
     /** 좌표를 계산하는 중인가. */
     val isPositioning: Boolean get() = tracker != null
 
-    /** 받아 둔 전파지도(건물/층) — 층을 잃었다 다시 잡아도 또 받지 않는다. 좌표를 못 내는 층은 null 로 적어 둔다. */
+    /** 좌표 계산기가 등록 기기 신호를 마지막으로 받은 시각([nowMs] 시계). 계산 중이 아니면 null — 진단·테스트용. */
+    val trackerLastPacketMs: Long? get() = tracker?.lastPacketMs
+
+    /**
+     * 받아 둔 전파지도(건물/층) — 층을 잃었다 다시 잡아도, 멈췄다 다시 켜도(앱이 배경에 다녀옴) 또 받지 않는다. 좌표를 못 내는
+     * 층은 null 로 적어 둔다. 버리는 때는 [reloadAnchors] 의 FORGET·REFETCH 와 등록 목록이 바뀐 층(그 층 기기가 바뀌었다)뿐이다.
+     */
     private val maps = HashMap<String, BleRadioMap?>()
     private var mapJob: Job? = null
     private var tickJob: Job? = null
@@ -136,8 +142,12 @@ internal class BleFloorProvider(
     /** 스캔을 건(다시 건) 시각 — 스캔이 조용히 멈췄는지 보는 기준. */
     private var scanStartedMs = 0L
 
-    /** 지금 계산기를 켠 시각 — 갓 켠 계산기는 아직 들은 것이 없다. 이때부터 조용한지를 잰다([tick]). */
-    private var trackerStartedMs = 0L
+    /**
+     * 등록 기기로 맞은 광고를 마지막으로 받은 시각([onAdvert]) — 스캔이 조용히 멈췄는지 보는 기준([checkScan]). MAC 으로 맞은
+     * 광고와, 디바이스 이름이 맞아 E3011 로 버린 광고 둘 다 센다(스캔은 살아 있다). 좌표 계산기가 아니라 여기서 잰다:
+     * 전파지도가 없는 층(층만 알림)·지도를 받는 중에도 스캔은 멈출 수 있다.
+     */
+    private var lastAnchorAdvertMs = Long.MIN_VALUE
     private val watchdog = BleScanWatchdog()
 
     /** 마지막으로 남긴 「MAC 없는 등록 기기」 수 — 같은 수를 되풀이해 남기지 않는다. */
@@ -154,6 +164,8 @@ internal class BleFloorProvider(
             fail(SdkErrorCode.FLOOR_NOT_DETECTED, "ble anchors=0", retryable = false)
             return
         }
+        // 받아 둔 전파지도는 멈췄다 켜도 쓴다 — 등록 기기가 그대로인 층의 것만(지도는 그 층의 등록 기기로 차린 것이다).
+        keepMapsOfUnchangedFloors(floors, list)
         floors = list
         matcher = BleAnchorMatcher(list)
         detector = makeDetector(list)
@@ -161,6 +173,8 @@ internal class BleFloorProvider(
         macMismatchReported.clear()
         warnedWithoutMac = 0
         warnWithoutMac(withoutMac)
+        lastAnchorAdvertMs = Long.MIN_VALUE
+        watchdog.reset()
 
         val failure = startScan()
         if (failure != null) {
@@ -182,6 +196,10 @@ internal class BleFloorProvider(
         }
     }
 
+    /**
+     * 멈춘다(앱의 end()·배경으로 내려감). 받아 둔 전파지도는 둔다 — 다시 켜면 지도를 다시 받거나 다시 정리하지 않는다(계산기만 새로).
+     * 잡았던 층은 잃었다고 알린다 — 내장 UWB provider 가 멈출 때(엔진 정지 뒤 finishStopped → onFloorDetected(null))와 같다.
+     */
     override fun stop() {
         if (!isRunning) return
         isRunning = false
@@ -203,9 +221,13 @@ internal class BleFloorProvider(
         if (!isRunning) return
         val m = matcher ?: return
         val hits = m.match(adv)
-        if (adv.name != null) for (miss in m.nameMismatches(adv, hits)) reportMacMismatch(miss, adv)
-        if (adv.rssi == RSSI_UNKNOWN || hits.isEmpty()) return
+        val misses = if (adv.name != null) m.nameMismatches(adv, hits) else emptyList()
+        for (miss in misses) reportMacMismatch(miss, adv)
+        if (hits.isEmpty() && misses.isEmpty()) return
         val now = nowMs()
+        // 스캔이 살아 있다 — 등록 기기로 맞은 광고면(MAC 으로 맞음, 또는 이름이 맞아 버린 광고도) 세기를 몰라도 센다.
+        lastAnchorAdvertMs = now
+        if (hits.isEmpty() || adv.rssi == RSSI_UNKNOWN) return
         for (hit in hits) {
             detector?.onHit(hit.floor, hit.anchor, adv.rssi, now)
             heard.add(hit.floor.toLong() shl 32 or hit.anchor.toLong())
@@ -247,6 +269,18 @@ internal class BleFloorProvider(
                 SdkErrorCode.FLOOR_NOT_DETECTED,
                 "ble anchors=${floors.sumOf { it.anchors.size }} heard=${heard.size} after=${FLOOR_DETECT_DELAY_MS / 1000}s",
             )
+        }
+        if (isRunning) checkScan(now)
+    }
+
+    /**
+     * 스캔은 오래 켜 두면 OS 가 조용히 멈추는 기기가 있다 — 등록 기기가 한동안 안 들리거나 오래 돌았으면 다시 건다.
+     * 층 판정 고리([evaluate], 0.5초)에서 본다: 예전엔 좌표 계산 고리([tick])에만 있어 전파지도가 없는 층(층만 알림)·
+     * 지도를 받는 중·층을 못 잡은 동안엔 스캔이 멈춰도 다시 걸지 않았다(리뷰 ②).
+     */
+    private fun checkScan(now: Long) {
+        if (watchdog.shouldRestart(now, lastAnchorAdvertMs, scanStartedMs) || watchdog.shouldRefresh(now, scanStartedMs)) {
+            restartScan()
         }
     }
 
@@ -292,7 +326,7 @@ internal class BleFloorProvider(
         val fetch = radioMap ?: return
         val makeMotion = motion ?: return
         val key = key(floor)
-        // null 로 적어 둔 층 = 좌표를 낼 수 없다(다시 켜기 전까지 다시 걸지 않는다).
+        // null 로 적어 둔 층 = 좌표를 낼 수 없다(콘솔에서 바뀌어 지도를 버리기 전까지 다시 걸지 않는다 — [maps]).
         if (maps.containsKey(key) && maps[key] == null) return
         mapJob = scope.launch {
             val map = maps[key] ?: loadMap(fetch, floor, key) ?: return@launch
@@ -346,7 +380,7 @@ internal class BleFloorProvider(
                     delay(MAP_RETRY_MS)
                 }
                 is BleRadioMap.Outcome.Unusable -> {
-                    // 다시 받아도 같다 — 이 층은 층만 알린다. 다시 켜기 전까지 한 번만 남긴다(maps 에 null 로 적어 둔다).
+                    // 다시 받아도 같다 — 이 층은 층만 알린다. 지도를 버리기 전까지 한 번만 남긴다(maps 에 null 로 적어 둔다).
                     maps[key] = null
                     log(LogLevel.WARN, SdkLocalized.t("ble.mapUnavailable", floor.floorId, outcome.reason))
                     delegate?.onReport(this, SdkErrorCode.RADIO_MAP_UNAVAILABLE, "floor=${floor.floorId} reason=${outcome.reason}")
@@ -382,8 +416,6 @@ internal class BleFloorProvider(
         tracker = t
         trackerMap = map
         trackerFloor = floorIndex
-        trackerStartedMs = nowMs()
-        watchdog.reset()
         log(LogLevel.INFO, SdkLocalized.t("ble.positionStart", floor.floorId, map.index.cellCount, map.deviceCount))
         tickJob = scope.launch {
             while (isActive) {
@@ -411,14 +443,7 @@ internal class BleFloorProvider(
             // 높이는 재지 않는다 — 0 으로 둔다.
             if (!isPaused) delegate?.onPosition(this, Coordinates(fix.x, fix.y, 0.0), floor.floorId, wallClockMs())
         }
-        // 스캔은 오래 켜 두면 OS 가 조용히 멈추는 기기가 있다 — 한동안 안 들리거나 오래 돌았으면 다시 건다.
-        // 조용한 때는 계산기를 켠 때부터 잰다: 예전엔 갓 켠 계산기(들은 것 0)를 스캔을 켠 때부터 조용했던 것으로 봐, 층을 다시
-        // 잡거나 콘솔 변경으로 계산을 새로 차릴 때마다 멀쩡한 스캔을 한 번 다시 걸었다.
-        if (watchdog.shouldRestart(now, maxOf(t.lastPacketMs, trackerStartedMs), scanStartedMs) ||
-            watchdog.shouldRefresh(now, scanStartedMs)
-        ) {
-            restartScan()
-        }
+        // 스캔 감시는 여기가 아니라 층 판정 고리([checkScan])에서 한다 — 두 곳에서 보면 두 번 다시 건다.
     }
 
     private fun endPositioning() {
@@ -439,7 +464,7 @@ internal class BleFloorProvider(
 
     /**
      * 좌표 계산이 예외로 멈췄거나 쓸 수 없는 값을 냈다 — 앱을 죽이지 않고 이 층의 좌표만 끈다. 층은 계속 알린다.
-     * 다시 켜기 전까지 이 층에서 계산을 다시 걸지 않는다(같은 지도면 같은 자리에서 또 멈춘다).
+     * 지도를 버리기 전까지([maps]) 이 층에서 계산을 다시 걸지 않는다(같은 지도면 같은 자리에서 또 멈춘다).
      */
     private fun giveUpPositioning(floor: BleAnchorFloor, reason: String) {
         endPositioning()
@@ -468,6 +493,7 @@ internal class BleFloorProvider(
             isRunning = false
             scanner.stop()
             clear()
+            maps.clear() // 등록 기기가 다 지워졌다 — 받아 둔 지도는 쓸 데가 없다
             loseFloor()
             fail(SdkErrorCode.FLOOR_NOT_DETECTED, "ble anchors=0", retryable = false)
             return
@@ -514,20 +540,12 @@ internal class BleFloorProvider(
                 if (oa >= 0 && heard.contains(of.toLong() shl 32 or oa.toLong())) nextHeard.add(nf.toLong() shl 32 or na.toLong())
             }
         }
-        // 받아 둔 전파지도는 기기가 그대로인 층의 것만 남긴다 — 지도는 그 층의 등록 기기로 차린 것이다.
-        val kept = HashMap<String, BleRadioMap?>()
-        for (f in list) {
-            val key = key(f)
-            val of = oldIndexByKey[key] ?: continue
-            if (old[of].anchors == f.anchors && maps.containsKey(key)) kept[key] = maps[key]
-        }
+        keepMapsOfUnchangedFloors(old, list)
         floors = list
         matcher = BleAnchorMatcher(list)
         detector = fresh
         heard.clear()
         heard.addAll(nextHeard)
-        maps.clear()
-        maps.putAll(kept)
         log(LogLevel.INFO, SdkLocalized.t("ble.anchorsReloaded", list.sumOf { it.anchors.size }, list.size))
 
         val current = detectedFloor ?: return false
@@ -544,6 +562,21 @@ internal class BleFloorProvider(
         // 그대로인 층 — 앞에 층이 끼거나 빠져 번호만 바뀌었을 수 있다.
         if (tracker != null) trackerFloor = list.indexOf(next)
         return false
+    }
+
+    /** 받아 둔 전파지도는 등록 기기가 그대로인 층([old] 와 [list] 에서 같은 층·같은 기기)의 것만 남긴다 — 지도는 그 층의 등록 기기로 차린 것이다. */
+    private fun keepMapsOfUnchangedFloors(old: List<BleAnchorFloor>, list: List<BleAnchorFloor>) {
+        if (maps.isEmpty()) return
+        val oldByKey = HashMap<String, BleAnchorFloor>()
+        for (f in old) oldByKey.putIfAbsent(key(f), f)
+        val kept = HashMap<String, BleRadioMap?>()
+        for (f in list) {
+            val key = key(f)
+            val before = oldByKey[key] ?: continue
+            if (before.anchors == f.anchors && maps.containsKey(key)) kept[key] = maps[key]
+        }
+        maps.clear()
+        maps.putAll(kept)
     }
 
     /** MAC 을 읽을 수 없는 등록 기기가 있으면 그 수를 한 번 남긴다(콘솔에서 MAC 을 넣어야 쓰인다). */
@@ -578,13 +611,13 @@ internal class BleFloorProvider(
         fail(failure, "ble scan restart", retryable = false)
     }
 
+    /** 스캔 판정·좌표 계산을 내려놓는다. 받아 둔 전파지도([maps])는 그대로 둔다 — 다시 켜면 또 쓴다. */
     private fun clear() {
         loop?.cancel()
         loop = null
         matcher = null
         detector = null
         endPositioning()
-        maps.clear()
     }
 
     private fun loseFloor() {

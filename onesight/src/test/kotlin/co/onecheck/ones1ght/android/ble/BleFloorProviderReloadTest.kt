@@ -353,7 +353,7 @@ class BleFloorProviderReloadTest {
         assertEquals(listOf<String?>("3"), recorder.floors)
     }
 
-    /** 앞에 층이 끼어 번호가 밀려도 도는 계산은 그대로 이어 간다(들린 신호가 계산으로 계속 간다 — 끊기면 스캔을 다시 건다). */
+    /** 앞에 층이 끼어 번호가 밀려도 도는 계산은 그대로 이어 간다 — 들린 신호가 계산으로 계속 간다. */
     @Test fun keep_floorNumbersShift_positioningKeepsReceivingPackets() {
         val p = positioningProvider()
         p.start()
@@ -364,7 +364,10 @@ class BleFloorProviderReloadTest {
         p.reloadAnchors()
         standAt(6.5, 1.5, 15_000)
 
-        assertEquals("계산이 신호를 계속 받는다(못 받으면 5초 뒤 스캔을 다시 건다)", 1, scanner.starts)
+        // 스캔 감시는 계산기가 아니라 provider 가 맞춘 광고로 재므로(리뷰 ②) 계산기에 신호가 가는지는 따로 본다.
+        val lastPacket = p.trackerLastPacketMs
+        assertTrue("계산이 신호를 계속 받는다: $lastPacket", lastPacket != null && scheduler.currentTime - lastPacket <= 500)
+        assertEquals(1, scanner.starts)
         assertEquals(1, fetches.size)
         assertEquals(1, motions.size)
         assertTrue(recorder.positions > before)

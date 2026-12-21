@@ -2,11 +2,13 @@
 
 package co.onecheck.ones1ght.android.ble
 
+import co.onecheck.ones1ght.android.ble.tracking.BleScanWatchdog
 import co.onecheck.ones1ght.android.model.BleAnchor
 import co.onecheck.ones1ght.android.model.BleAnchorFloor
 import co.onecheck.ones1ght.android.model.ResRadioMap
 import co.onecheck.ones1ght.android.network.ApiError
 import co.onecheck.ones1ght.android.runtime.SdkErrorCode
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.junit.Assert.assertEquals
@@ -521,7 +523,11 @@ class BleFloorProviderTest {
         assertTrue(recorder.positions > before)
     }
 
-    @Test fun stop_endsPositioning_andStartingAgainFetchesTheMapAgain() {
+    /**
+     * 멈췄다 다시 켜도(앱이 배경에 다녀옴) 받아 둔 전파지도를 쓴다 — 다시 받지도 다시 정리하지도 않고 계산기만 새로 차린다(리뷰 ⑥).
+     * 멈출 때 층을 잃었다고 알리는 것은 내장 UWB provider 와 같다.
+     */
+    @Test fun stop_endsPositioning_andStartingAgainReusesTheMap() {
         val p = positioningProvider()
         p.start()
         standAt(6.5, 1.5, 10_000)
@@ -529,14 +535,140 @@ class BleFloorProviderTest {
 
         assertFalse(p.isPositioning)
         assertEquals(1, motions.single().stops)
+        assertEquals(listOf("3", null), recorder.floors)
         val before = recorder.positions
         standAt(6.5, 1.5, 3_000)
         assertEquals(before, recorder.positions)
 
         p.start()
         standAt(6.5, 1.5, 10_000)
-        assertEquals(2, fetches.size)
+        assertEquals("전파지도를 다시 받지 않는다", 1, fetches.size)
+        assertEquals("계산기는 새로 차린다", 2, motions.size)
+        assertTrue(p.isPositioning)
         assertTrue(recorder.positions > before)
+        assertEquals(listOf("3", null, "3"), recorder.floors)
+    }
+
+    /** 쓸 수 없다고 적어 둔 층도 멈췄다 켜면 그대로다 — 다시 묻지도, E3010 을 또 남기지도 않는다. */
+    @Test fun stop_thenStart_keepsAFloorWithoutAMapAsIs() {
+        mapAnswer = { ResRadioMap(buildingId = "b-1", floorId = "3", hasMap = false) }
+        val p = positioningProvider()
+        p.start()
+        standAt(6.5, 1.5, 5_000)
+        p.stop()
+        p.start()
+        standAt(6.5, 1.5, 5_000)
+
+        assertEquals(1, fetches.size)
+        assertEquals(listOf(SdkErrorCode.RADIO_MAP_UNAVAILABLE), recorder.reports.map { it.first })
+        assertEquals(listOf("3", null, "3"), recorder.floors)
+    }
+
+    /** 멈춘 사이 그 층의 등록 기기가 바뀌었으면 다시 켤 때 그 층의 지도는 버리고 다시 받는다(옛 기기로 차린 지도라서). */
+    @Test fun stop_thenStart_withChangedDevicesOnThatFloor_fetchesAgain() {
+        var floor3 = RadioMapFixture.floor()
+        val p = BleFloorProvider(
+            { listOf(floor3) },
+            scanner,
+            StandardTestDispatcher(scheduler),
+            nowMs = { scheduler.currentTime },
+            radioMap = { buildingId, floorId ->
+                fetches.add(buildingId to floorId)
+                mapAnswer()
+            },
+            motion = { FakeMotion().also { motions.add(it) } },
+        ).also { it.delegate = recorder }
+        p.start()
+        standAt(6.5, 1.5, 10_000)
+        p.stop()
+
+        floor3 = floor3.copy(anchors = floor3.anchors.mapIndexed { i, a -> if (i == 0) a.copy(isMaster = true) else a })
+        p.start()
+        standAt(6.5, 1.5, 10_000)
+
+        assertEquals(2, fetches.size)
+        assertTrue(p.isPositioning)
+    }
+
+    // MARK: - 스캔 감시 (층 판정 고리에서 — 좌표 계산이 없어도)
+
+    /** 전파지도가 없는 층(층만 알림)에서도 스캔이 조용히 멈추면 다시 건다(리뷰 ②). 예전엔 좌표 계산이 돌 때만 봤다. */
+    @Test fun floorOnly_stalledScan_isRestarted() {
+        val p = provider()
+        p.start()
+        hearFor(2_000, "02:00:00:00:03:01")
+        assertEquals(listOf<String?>("3"), recorder.floors)
+        assertFalse(p.isPositioning)
+
+        hearFor(10_000, null) // 스캔이 멈췄다 — 등록 기기가 하나도 안 들린다
+        assertEquals("스캔을 한 번 다시 건다", 2, scanner.starts)
+        assertEquals(1, scanner.stops)
+        assertTrue(p.isRunning)
+    }
+
+    /** 잘 들려도 오래(3분) 돌았으면 한 번 새로 건다 — 층만 알리는 층에서도. */
+    @Test fun floorOnly_longRunningScan_isRefreshed() {
+        val p = provider()
+        p.start()
+        hearFor(BleScanWatchdog.REFRESH_FORCE_AFTER_MS - 500, "02:00:00:00:03:01")
+        assertEquals(1, scanner.starts)
+        hearFor(1_000, "02:00:00:00:03:01")
+        assertEquals(2, scanner.starts)
+        assertEquals(listOf<String?>("3"), recorder.floors)
+    }
+
+    /** 전파지도를 받는 동안(아직 계산 전)에도 스캔이 멈추면 다시 건다. */
+    @Test fun whileTheMapIsLoading_stalledScan_isRestarted() {
+        val p = BleFloorProvider(
+            { listOf(RadioMapFixture.floor()) },
+            scanner,
+            StandardTestDispatcher(scheduler),
+            nowMs = { scheduler.currentTime },
+            radioMap = { buildingId, floorId ->
+                fetches.add(buildingId to floorId)
+                awaitCancellation() // 응답이 오지 않는다
+            },
+            motion = { FakeMotion().also { motions.add(it) } },
+        ).also { it.delegate = recorder }
+        p.start()
+        standAt(6.5, 1.5, 2_000)
+        assertEquals(1, fetches.size)
+        assertFalse(p.isPositioning)
+
+        silence(10_000)
+        assertEquals(2, scanner.starts)
+        p.stop()
+    }
+
+    /** 들리는 동안에는 좌표 계산이 없어도 다시 걸지 않는다 — 등록 기기로 맞춘 광고를 받은 시각으로 잰다. */
+    @Test fun floorOnly_whileHeard_scanIsLeftAlone() {
+        val p = provider()
+        p.start()
+        hearFor(60_000, "02:00:00:00:03:01")
+        assertEquals(1, scanner.starts)
+    }
+
+    /** 등록 기기의 이름으로 들렸지만 MAC 이 달라 버린 광고(E3011)도 스캔이 살아 있다는 증거다 — 다시 걸지 않는다. */
+    @Test fun nameOnlyAdverts_keepTheScanAlive() {
+        val p = provider()
+        p.start()
+        repeat(60) {
+            scanner.hear("02:00:00:00:99:99", "A")
+            scheduler.advanceTimeBy(500)
+            scheduler.runCurrent()
+        }
+        assertEquals(1, scanner.starts)
+        assertTrue(recorder.floors.isEmpty())
+        assertEquals("E3011 한 번, 20초 뒤 층 미탐지(E3007)", listOf(SdkErrorCode.BLE_DEVICE_UNVERIFIED, SdkErrorCode.FLOOR_NOT_DETECTED), recorder.reports.map { it.first })
+    }
+
+    /** 세기를 모르는 광고도 등록 기기로 맞았으면 스캔은 살아 있는 것이다. */
+    @Test fun unknownStrengthFromARegisteredDevice_keepsTheScanAlive() {
+        val p = provider()
+        p.start()
+        hearFor(30_000, "02:00:00:00:03:01", rssi = 127)
+        assertEquals(1, scanner.starts)
+        assertTrue(recorder.floors.isEmpty())
     }
 
     @Test fun scanThatCannotBeRestarted_stopsLikeAFailedStart() {
