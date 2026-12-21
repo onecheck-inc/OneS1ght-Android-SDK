@@ -344,15 +344,27 @@ internal class SessionCoordinator(
         fetchBleAnchors()
     }
 
-    /** 이 경로가 없는 옛 서버였다(404) — 등록된 기기가 없는 것과 같고, 다시 묻지 않는다. */
+    /**
+     * 이 경로가 없는 옛 서버였다(404) — 등록된 기기가 없는 것과 같다. 콘솔 변경(`ble.changed`·재동기화) 때는 다시 묻지 않고,
+     * begin() 때는 풀고 다시 묻는다([refreshBleAnchorsOnBegin]).
+     */
     private var bleAnchorsUnsupported = false
 
     /**
-     * 등록된 고정 BLE 기기 목록을 **새로** 받는다(받아 둔 것이 있어도) — begin() 과 콘솔 변경(`ble.changed`·재동기화)이 부른다.
+     * 등록된 고정 BLE 기기 목록을 **새로** 받는다(받아 둔 것이 있어도) — 콘솔 변경(`ble.changed`·재동기화)이 부른다.
      * 못 받으면 받아 둔 목록을 그대로 둔다. 이 경로가 없는 옛 서버면 묻지 않는다.
      */
     suspend fun refreshBleAnchors() {
         if (bleAnchorsUnsupported) return
+        fetchBleAnchors()
+    }
+
+    /**
+     * begin() 의 새로 받기 — 옛 서버(404)로 적어 둔 것을 풀고 **늘** 다시 묻는다. 예전엔 한 번 404 면 프로세스 끝까지
+     * 묻지 않아, 그 사이 서버가 올라가도 앱을 다시 켜야 BLE 로 갔다. 또 404 면 다시 적어 둔다(콘솔 변경 때는 묻지 않게).
+     */
+    suspend fun refreshBleAnchorsOnBegin() {
+        bleAnchorsUnsupported = false
         fetchBleAnchors()
     }
 

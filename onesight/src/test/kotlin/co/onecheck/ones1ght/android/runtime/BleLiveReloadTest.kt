@@ -294,6 +294,36 @@ class BleLiveReloadTest {
         other.teardown()
     }
 
+    /**
+     * 옛 서버(404)면 콘솔 변경 때는 다시 묻지 않는다 — begin() 의 새로 받기만 늘 다시 묻는다(리뷰 ⑧). 또 404 면 다시 적어 둔다.
+     */
+    @Test fun oldServer_changesDoNotAskAgain_butBeginDoes() = runTest {
+        anchorsAnswer = 404 to "{}"
+        val spy = SpyBleProvider()
+        val c = started(spy)
+        assertEquals(1, anchorFetches)
+
+        c.handleBleChange(BleChange(null, null, BleChange.Kind.ANCHORS))
+        eventually { spy.reloads.size == 1 }
+        c.deliverConfigChange(ConfigChange.ResyncNeeded)
+        eventually { spy.reloads.size == 2 }
+        assertEquals("ble.changed·재동기화는 묻지 않는다", 1, anchorFetches)
+
+        c.refreshBleAnchorsOnBegin()
+        assertEquals("begin 은 다시 묻는다", 2, anchorFetches)
+        c.handleBleChange(BleChange(null, null, BleChange.Kind.ANCHORS))
+        eventually { spy.reloads.size == 3 }
+        assertEquals("또 404 — 다시 적어 둔다", 2, anchorFetches)
+
+        anchorsAnswer = 200 to ONE_FLOOR // 서버가 올라갔다
+        c.refreshBleAnchorsOnBegin()
+        assertEquals(listOf("3"), c.bleAnchorFloors?.map { it.floorId })
+        c.handleBleChange(BleChange(null, null, BleChange.Kind.ANCHORS))
+        eventually { spy.reloads.size == 4 }
+        assertEquals("이제는 콘솔 변경 때도 묻는다", 4, anchorFetches)
+        c.teardown()
+    }
+
     /** 측위를 끈 뒤 온 신호는 넘긴다. */
     @Test fun afterStop_signalsAreIgnored() = runTest {
         val spy = SpyBleProvider()

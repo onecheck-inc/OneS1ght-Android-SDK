@@ -639,8 +639,9 @@ internal class BleFloorProvider(
         /**
          * 쓸 수 있는 등록 목록 — 건물·층 ID 가 있고 MAC 을 읽을 수 있는 기기가 한 대라도 있는 층만 남긴다.
          * MAC 없는 기기는 층 안에 그대로 둔다(맞추지만 않는다 — 전파지도가 디바이스 이름을 쓴다). 두 번째 값 = MAC 없는 기기 수.
+         * provider 가 켤 때·다시 읽을 때 쓰고, `FloorSession.begin()` 도 [hasUsableAnchors] 로 같은 거르기를 쓴다.
          */
-        private fun usable(raw: List<BleAnchorFloor>): Pair<List<BleAnchorFloor>, Int> {
+        fun usable(raw: List<BleAnchorFloor>): Pair<List<BleAnchorFloor>, Int> {
             var withoutMac = 0
             val list = raw.filter { f ->
                 if (f.buildingId.isBlank() || f.floorId.isBlank()) return@filter false
@@ -650,6 +651,9 @@ internal class BleFloorProvider(
             }
             return list to withoutMac
         }
+
+        /** 이 목록으로 BLE 측위를 켤 수 있는가 — [usable] 이 남기는 층이 하나라도 있다(provider 가 켤 때 보는 것과 같다). */
+        fun hasUsableAnchors(raw: List<BleAnchorFloor>): Boolean = usable(raw).first.isNotEmpty()
 
         /** 층마다 마스터 기기(콘솔에서 지정, 층마다 한 대) — 들리면 그 층으로 바로 정한다. */
         private fun makeDetector(list: List<BleAnchorFloor>) = BleFloorDetector(

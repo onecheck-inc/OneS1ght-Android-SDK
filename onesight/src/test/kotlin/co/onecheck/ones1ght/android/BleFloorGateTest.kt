@@ -99,16 +99,88 @@ class BleFloorGateTest {
         assertFalse(h.bleMock.isRunning)
     }
 
-    /** 이 경로가 없는 옛 서버(404)는 등록 기기 없음과 같다 — 초기화는 통과하고, begin() 마다 다시 묻지도 않는다. */
-    @Test fun oldServerWithoutThePath_initializesAndFailsAsBefore() {
+    /**
+     * 이 경로가 없는 옛 서버(404)는 등록 기기 없음과 같다 — 초기화는 통과하고 begin() 은 전과 같은 오류다. begin() 은 그래도
+     * 늘 다시 묻는다 — 그 사이 서버가 올라가면 앱을 다시 켜지 않아도 BLE 로 간다(리뷰 ⑧: 예전엔 한 번 404 면 끝까지 안 물었다).
+     */
+    @Test fun oldServerWithoutThePath_failsAsBefore_butBeginAsksAgainEveryTime() {
         noUwb()
         h.routes.bleAnchorsStatus = 404
         initialize()
+        assertEquals(1, h.routes.count("/positioning/ble-anchors"))
 
         assertTrue(beginError() is SdkError.OsVersionTooLow)
         assertTrue(beginError() is SdkError.OsVersionTooLow)
-        assertEquals(1, h.routes.count("/positioning/ble-anchors"))
+        assertEquals("begin() 마다 다시 묻는다", 3, h.routes.count("/positioning/ble-anchors"))
         assertEquals(0, h.bleCreated)
+
+        h.routes.bleAnchorsStatus = 200 // 서버가 올라갔다
+        h.routes.bleAnchorsBody = oneFloor
+        assertEquals(null, beginError())
+        assertTrue(h.bleMock.isRunning)
+    }
+
+    /**
+     * 초기화가 네트워크로 실패한 뒤 begin() — UWB 갈래처럼 이때 마저 준비하고 목록을 받아 BLE 로 간다(리뷰 ①).
+     * 예전엔 준비가 안 됐다고 목록을 받지 않아, 등록 기기가 있는데도 기기 오류(OsVersionTooLow)를 던졌다.
+     */
+    @Test fun beginAfterAFailedInitialize_preparesFirst_thenGoesBle() {
+        noUwb()
+        h.routes.verifyStatus = 500
+        h.routes.bleAnchorsBody = oneFloor
+        try {
+            initialize()
+            fail("초기화가 실패해야 한다")
+        } catch (e: Exception) {
+            assertFalse(OneS1ght.coordinatorRef!!.isPrepared)
+        }
+
+        h.routes.verifyStatus = 200 // 네트워크가 돌아왔다
+        assertEquals(null, beginError())
+
+        assertTrue(OneS1ght.coordinatorRef!!.isPrepared)
+        assertTrue(h.bleMock.isRunning)
+        assertEquals(listOf("3"), OneS1ght.coordinatorRef?.bleAnchorFloors?.map { it.floorId })
+    }
+
+    /** 준비가 또 실패하면 그 오류가 UWB 갈래와 같은 모양으로 나간다(기기 오류로 바꾸지 않는다). */
+    @Test fun beginWhilePrepareStillFails_throwsThePrepareErrorLikeTheUwbBranch() {
+        fun beginFailure(): Throwable? = try {
+            h.await { OneS1ght.floorSession().begin() }
+            null
+        } catch (e: Throwable) {
+            e
+        }
+        h.routes.verifyStatus = 500
+        h.routes.bleAnchorsBody = oneFloor
+        runCatching { initialize() }
+        val uwb = beginFailure() // UWB 를 쓸 수 있는 기기
+
+        noUwb()
+        val ble = beginFailure()
+
+        assertTrue("준비 오류여야 한다: $uwb", uwb is co.onecheck.ones1ght.android.network.ApiError)
+        assertEquals(uwb?.javaClass, ble?.javaClass)
+        assertEquals(uwb?.message, ble?.message)
+        assertEquals(0, h.bleCreated)
+    }
+
+    /**
+     * 등록 기기는 있는데 쓸 수 있는 것(MAC 을 읽을 수 있는 기기 · 건물/층 ID 있는 층)이 없다 — provider 와 같은 거르기로 보고
+     * 전과 같은 기기 오류다(리뷰 ⑦). 예전엔 BLE 로 갔다가 곧바로 ENGINE_FAILED 로 닫혔다.
+     */
+    @Test fun onlyUnusableDevices_failsWithTheDeviceErrorAsBefore() {
+        noUwb()
+        h.routes.bleAnchorsBody =
+            """{ "floors": [
+                 { "building_id": "b-1", "floor_id": "3", "anchors": [ { "id": 1, "name": "A" }, { "id": 2, "name": "B", "mac": "bad" } ] },
+                 { "building_id": "b-1", "floor_id": "", "anchors": [ { "id": 3, "name": "C", "mac": "02:00:00:00:00:C3" } ] } ] }"""
+        initialize()
+        assertEquals(2, OneS1ght.coordinatorRef?.bleAnchorFloors?.size)
+
+        assertTrue(beginError() is SdkError.OsVersionTooLow)
+        assertEquals(0, h.bleCreated)
+        assertFalse(OneS1ght.floorSession().isRunning)
     }
 
     /** 초기화 때 목록을 못 받았으면(서버 오류) 초기화는 통과하고, begin() 이 한 번 더 받는다. */
