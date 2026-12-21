@@ -16,9 +16,10 @@
 
 | 항목 | 요구사항 |
 |---|---|
-| 측위 동작 | **Android 17 (API 37)+** · UWB **DL-TDoA** 지원 기기 · Bluetooth LE(층 탐지) |
+| UWB 측위 | **Android 17 (API 37)+** · UWB **DL-TDoA** 지원 기기 · Bluetooth LE(층 탐지) |
+| BLE 측위 | UWB 를 쓸 수 없는 기기(Android 8.0+) · Bluetooth LE · 콘솔에 BLE 기기 등록 — [BLE 측위](#ble-측위) |
 | 검증 기기 | Google Pixel 10 Pro · Samsung Galaxy S25+ (SM-S936N, Android 17). 그 밖의 기종은 검증 전입니다 — 기기마다 UWB 칩 기능이 달라, 대상 기기에서 측위가 되는지 먼저 확인하세요 |
-| 패키지 추가 | **Android 8.0 (API 26)+** (`minSdk 26`). Android 17 미만이거나 UWB 가 없는 기기에서도 앱은 정상 동작하고 측위만 비활성(`OS_VERSION_TOO_LOW` / `E2001`) |
+| 패키지 추가 | **Android 8.0 (API 26)+** (`minSdk 26`). Android 17 미만이거나 UWB 가 없는 기기에서도 앱은 정상 동작하고, 측위는 BLE 로 하거나(콘솔에 BLE 기기가 있을 때) 비활성(`OS_VERSION_TOO_LOW` / `E2001`) |
 | 빌드 환경 | 앱: `compileSdk` 37 · JVM target **1.8 이상**(Java 8+). SDK 자체는 Java 17 로 빌드하지만 앱이 17 을 맞출 필요는 없습니다 |
 | 언어 | Java 8+ / Kotlin 1.9+ 앱에서 사용 가능 |
 
@@ -28,7 +29,8 @@ SDK가 실제로 동작하려면 키와 공간 설정이 먼저 준비되어야 
 |---|---|
 | SDK 키 (`ock_sdk_…`) | OneS1ght 콘솔 → **모바일 SDK** |
 | 건물·층·로케이터 설치 | 통합관리자 (설치 시 함께 진행) |
-| 구역(Zone) | OneS1ght 콘솔 → **공간 관리** |
+| 구역(Zone) | OneS1ght 콘솔 → **스페이스 스튜디오** |
+| BLE 기기 · 전파지도 (BLE 측위) | OneS1ght 콘솔 → **스페이스 스튜디오** → **BLE** 탭 |
 
 ---
 
@@ -54,10 +56,10 @@ dependencyResolutionManagement {
 }
 ```
 
-앱 모듈의 `minSdk` 는 **26 이상**이면 됩니다. 측위 자체는 Android 17(API 37) 이상에서만 동작합니다 —
+앱 모듈의 `minSdk` 는 **26 이상**이면 됩니다. UWB 측위는 Android 17(API 37) 이상에서만 동작합니다 —
 그 아래에서는 `deviceAvailability` 가 `OS_VERSION_TOO_LOW`, `requestPermission(activity)` 가 팝업 없이
-`UNSUPPORTED`, `begin()` 이 `SdkError.OsVersionTooLow`(`E2001`)입니다. 초기화·공간 조회·프로필 등
-나머지는 모든 지원 OS 에서 동작합니다.
+`UNSUPPORTED` 이고, `begin()` 은 콘솔에 BLE 기기가 등록돼 있으면 BLE 로 측위하며([BLE 측위](#ble-측위)) 없으면
+`SdkError.OsVersionTooLow`(`E2001`)를 던집니다. 초기화·공간 조회·프로필 등 나머지는 모든 지원 OS 에서 동작합니다.
 
 > 0.0.8 에서 올라오나요? 고칠 것이 없습니다 — 측위 엔진만 새 판입니다(Galaxy S25+ UWB 세션).
 > 0.0.7 에서 올라오나요? API 변경은 없습니다. SDK 가 싣는 Gson R8 규칙이 측위 엔진 패키지로 좁혀졌습니다 — 앱 자신의
@@ -77,8 +79,8 @@ dependencyResolutionManagement {
 > `com.ones1ght.sdk:android`). 패키지 이름은 같습니다.
 
 라이브러리 자체 매니페스트가 `RANGING` · `BLUETOOTH_SCAN` · `ACCESS_FINE_LOCATION` ·
-`ACCESS_COARSE_LOCATION` · `INTERNET` · `ACCESS_NETWORK_STATE` · `CHANGE_NETWORK_STATE` 권한을
-앱에 자동으로 병합합니다. 앱에서 따로 선언할 필요가 없습니다.
+`ACCESS_COARSE_LOCATION` · `INTERNET` · `ACCESS_NETWORK_STATE` · `CHANGE_NETWORK_STATE` 권한과
+Android 11 이하용 `BLUETOOTH` · `BLUETOOTH_ADMIN` 을 앱에 자동으로 병합합니다. 앱에서 따로 선언할 필요가 없습니다.
 
 ---
 
@@ -125,10 +127,8 @@ OneS1ght.initialize(context, "ock_sdk_…", new Callback<Void>() {
 
 ```kotlin
 when (OneS1ght.deviceAvailability) {
-    DeviceAvailability.AVAILABLE            -> { }
-    DeviceAvailability.OS_VERSION_TOO_LOW   -> showNotice("Android 17 이상이 필요합니다")
-    DeviceAvailability.DEVICE_NOT_SUPPORTED -> showNotice("이 기기는 UWB 를 지원하지 않습니다")
-    else                                    -> showNotice("측위를 사용할 수 없습니다")
+    DeviceAvailability.AVAILABLE -> { }                        // UWB 측위
+    else                         -> requestBlePermissions()    // BLE 측위 — 권한은 앱이 받는다(Step 6 「BLE 측위」)
 }
 ```
 
@@ -139,6 +139,9 @@ WARN 이 남습니다). Android 17 미만이면 언제 읽어도 `OS_VERSION_TOO
 
 기기에 UWB 칩이 있는지를 봅니다. 칩은 있지만 DL-TDoA 를 지원하지 않는 드문 기기는 측위를
 시작할 때 걸러지고 `E2002` 로 남습니다.
+
+⚠️ **UWB 측위 기준의 답입니다.** `AVAILABLE` 이 아니어도 콘솔에 BLE 기기가 등록돼 있으면 `begin()` 은
+BLE 로 측위합니다 — 이 값으로 측위 화면을 막지 마세요.
 
 ---
 
@@ -151,7 +154,7 @@ WARN 이 남습니다). Android 17 미만이면 언제 읽어도 `OS_VERSION_TOO
 when (OneS1ght.requestPermission(activity)) {
     PermissionStatus.AUTHORIZED  -> { /* 측위 시작 가능 */ }
     PermissionStatus.DENIED      -> showSettingsGuide()      // 재요청 불가 — 설정 앱으로 안내
-    PermissionStatus.UNSUPPORTED -> showUnsupportedNotice()
+    PermissionStatus.UNSUPPORTED -> requestBlePermissions()     // UWB 를 쓸 수 없는 기기 — BLE 측위
     else                         -> showUnsupportedNotice()
 }
 ```
@@ -175,7 +178,7 @@ OneS1ght.requestPermission(activity, new Callback<PermissionStatus>() {
 고르거나 근처 기기를 거부하면 결과는 `DENIED` 입니다.
 
 ⚠️ `deviceAvailability != AVAILABLE` 이면 시스템 팝업 없이 곧바로 `UNSUPPORTED` 를
-돌려줍니다. 셋 다 이미 허용돼 있으면 팝업 없이 `AUTHORIZED` 를 돌려줍니다. 그 외에는
+돌려줍니다 — 이런 기기의 BLE 측위 권한은 앱이 직접 받습니다([BLE 측위](#ble-측위)). 셋 다 이미 허용돼 있으면 팝업 없이 `AUTHORIZED` 를 돌려줍니다. 그 외에는
 30초 안에 응답이 없으면 `DENIED` 로 확정됩니다.
 
 ⚠️ 한 번 거부되면 시스템이 다시 팝업을 띄워 주지 않습니다 — 앱 설정 화면으로
@@ -190,7 +193,8 @@ SDK 매니페스트가 아래 권한을 선언하고, Gradle **매니페스트 �
 |---|---|
 | `INTERNET` · `ACCESS_NETWORK_STATE` · `CHANGE_NETWORK_STATE` | OneS1ght 서버, 측위 엔진 라이선스·지오펜스 |
 | `RANGING` | UWB 측위 (Android 17+) |
-| `BLUETOOTH_SCAN` (`neverForLocation` 없음) | 엔진이 BLE 스캔 결과로 층을 고릅니다 |
+| `BLUETOOTH_SCAN` (`neverForLocation` 없음) | 엔진이 BLE 스캔 결과로 층을 고릅니다 · BLE 측위 (Android 12+) |
+| `BLUETOOTH` · `BLUETOOTH_ADMIN` (`maxSdkVersion` 30) | BLE 측위 (Android 11 이하) |
 | `ACCESS_FINE_LOCATION` · `ACCESS_COARSE_LOCATION` | 측위에 필요한 정밀 위치 |
 
 ⚠️ 병합되기 때문에, 측위를 켜지 않는 화면만 있어도 앱은 위치·근처 기기를 쓰는 앱으로 취급됩니다(Play Console
@@ -202,6 +206,8 @@ SDK 매니페스트가 아래 권한을 선언하고, Gradle **매니페스트 �
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.RANGING" tools:node="remove" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" tools:node="remove" />
+    <uses-permission android:name="android.permission.BLUETOOTH" tools:node="remove" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" tools:node="remove" />
 </manifest>
@@ -336,10 +342,10 @@ session.begin(new Callback<Void>() {
 `floorSession()` 은 항상 같은 인스턴스를 돌려줍니다 — UWB 라디오·측위 엔진·좌표
 버퍼가 기기당 하나뿐이라 세션이 여럿이면 물리적으로 충돌합니다.
 
-⚠️ **`begin()` 은 권한을 받은 뒤에 부르세요.** 권한 없이 부르면 `begin()` 은 던지지
+⚠️ **`begin()` 은 권한을 받은 뒤에 부르세요.** UWB 측위에서 권한 없이 부르면 `begin()` 은 던지지
 않습니다 — 세션은 시작되지만 좌표가 나오지 않고 `E2003` 이 남습니다. 그 세션이 도는 동안
 다시 부른 `begin()` 은 무시되므로, 사용자가 권한을 허용한 뒤에는 먼저 `end()` 를 부르고
-`begin()` 을 다시 부르세요.
+`begin()` 을 다시 부르세요(BLE 측위는 세션이 닫힙니다 — [BLE 측위](#ble-측위)).
 
 ℹ️ `begin(provider)` 는 커스텀 측위 소스를 받습니다. 구역 콜백(`onZoneEnter` · `onZoneExit` · `onZoneDwell`)·
 `onFloorDetected`·`pause()`/`resume()` 은 어느 provider 든 같은 길로 세션에 옵니다 —
@@ -388,6 +394,46 @@ session.isPaused
 [I4001] Positioning started — visitor=v-20260928-001
 [I4002] Positioning stopped — visitor=v-20260928-001
 ```
+
+### BLE 측위
+
+UWB 를 쓸 수 없는 기기(Android 17 미만 또는 UWB 칩 없음)에서 `begin()` 은 콘솔(**스페이스 스튜디오** → **BLE** 탭)에
+등록된 BLE 기기로 측위합니다. 쓸 수 있는 등록 기기가 없으면 예전과 같이 `SdkError.OsVersionTooLow`(`E2001`) ·
+`SdkError.DeviceNotSupported`(`E2002`)를 던집니다. UWB 를 쓸 수 있는 기기는 BLE 기기가 등록돼 있어도 UWB 로 측위합니다.
+
+| 항목 | BLE 측위 |
+|---|---|
+| 층 | 층마다 지정한 마스터 기기를 기준으로 층을 찾아 `onFloorDetected` 로 알림. 등록 기기가 20초 동안 안 들리면 `null` |
+| 좌표 | 그 층의 전파지도와 폰의 움직임 센서로 계산해 `onPosition` 으로 — UWB 와 같은 층 로컬 미터, `z` 는 0, 서 있는 동안에도 같은 좌표가 이어서 옴 |
+| 전파지도가 없는 층 | 층만 알리고 좌표는 없음(`E3010`) |
+| 구역 이벤트 | 나오지 않음(`onZoneEnter` · `onZoneExit` · `onZoneDwell` · `onTriggers`) |
+| `pause()` | 좌표만 멈춤 — `resume()` 이 바로 이어짐 |
+| 백그라운드 | 측위 정지, 포그라운드로 오면 다시 시작(UWB 와 같음) |
+| 콘솔 변경 | BLE 기기 · 마스터 · 전파지도를 바꾸면 앱을 다시 켜지 않아도 반영 |
+
+권한은 **앱이 직접** 받습니다. 이 기기에서 `requestPermission(activity)` 는 팝업 없이 `UNSUPPORTED` 이고
+`deviceAvailability` 도 UWB 기준의 답이므로, 두 값으로 측위 화면을 막지 마세요.
+
+| 권한 | 대상 |
+|---|---|
+| `ACCESS_FINE_LOCATION` · `ACCESS_COARSE_LOCATION` | 모든 버전 |
+| `BLUETOOTH_SCAN` | Android 12 이상 |
+
+```kotlin
+private val blePermissions =
+    registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        if (result.isNotEmpty() && result.values.all { it }) startPositioning()   // 모두 허용 → begin()
+    }
+
+fun requestBlePermissions() {
+    val permissions = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) permissions += Manifest.permission.BLUETOOTH_SCAN
+    blePermissions.launch(permissions.toTypedArray())
+}
+```
+
+`begin()` 은 돌아온 뒤 BLE 스캔을 시작하지 못하면 세션을 닫습니다 — `onStopped(ENGINE_FAILED)` 가 오고 권한 거부
+`E2003` · Bluetooth 꺼짐 `E2004` · 기기 위치 서비스 꺼짐 `E2005` 가 남습니다. 원인을 풀고 `begin()` 을 다시 부르세요.
 
 ---
 
@@ -460,7 +506,7 @@ initialize ─→ begin ─→ [UWB 좌표] ─┬─→ onPosition            (
 | 백그라운드 전환 | 측위 정지 + 잔여 전송 |
 | `end()` | 잔여 전송 |
 
-⚠️ 안드로이드의 UWB 도 **포그라운드 전용**입니다. 백그라운드에서는 측위가 멈추고
+⚠️ 안드로이드의 UWB · BLE 측위도 **포그라운드 전용**입니다. 백그라운드에서는 측위가 멈추고
 복귀 시 재개됩니다 — iOS 와 같은 플랫폼 제약입니다.
 
 ⚠️ 버퍼는 인메모리입니다. 앱이 강제 종료되면 미전송 좌표는 유실됩니다.
@@ -476,7 +522,9 @@ initialize ─→ begin ─→ [UWB 좌표] ─┬─→ onPosition            (
 | 앱은 도는데 좌표가 안 나온다 | `E3007` · `E2004` · `E2003` · `E4002` | BLE 로 층을 찾았는지(근처 기기 허용·블루투스 켬) → 로케이터 배치 |
 | 존 이벤트가 안 뜬다 | `E3009` · `E3004` | 층 지정(`setFloorMap`) 여부, 콘솔 존 이름이 현장 영역과 맞는지 |
 | 데이터가 다른 층에 쌓인다 | `E3008` | 앱에서 지정한 층과 엔진이 찾은 층 |
-| 특정 기기에서만 안 된다 | `E2001` · `E2002` | Android 17 / UWB DL-TDoA 지원 기기인지 |
+| 특정 기기에서만 안 된다 | `E2001` · `E2002` | Android 17 / UWB DL-TDoA 지원 기기인지, 아니면 콘솔에 BLE 기기가 등록돼 있는지 |
+| BLE 측위가 `begin()` 직후 닫힌다 | `E2003` · `E2004` · `E2005` | 위치 · 근처 기기 권한, Bluetooth · 기기 위치 서비스 켜짐 |
+| BLE 측위에서 층만 나오고 좌표가 없다 | `E3010` | 그 층의 전파지도(콘솔 스페이스 스튜디오 → BLE 탭) |
 | 권한 팝업이 다시 안 뜬다 | `E2003` | 이미 거부됨 — 설정 앱 유도 |
 | Bluetooth 를 끈 채 켰다 | `E2004` | 빠른 설정에서 Bluetooth 켜기 → 측위 다시 시작 |
 | 연동 직후 401 | `E1002` | 키 상태·환경(production/development) |
@@ -493,6 +541,7 @@ initialize ─→ begin ─→ [UWB 좌표] ─┬─→ onPosition            (
 | `E2002` | UWB 미지원 기기(Bluetooth 없는 기기 포함 — 문맥 `engine=3 … unsupported`) |
 | `E2003` | 측위 권한 거부 |
 | `E2004` | Bluetooth 꺼짐 |
+| `E2005` | 기기 위치 서비스 꺼짐 — BLE 측위를 시작하지 못함 |
 | `E3001` | `setFloorMap(floor)` 의 건물 없음(`SdkError.BuildingNotSet`) — 층 없이 `begin()` 하는 것은 정상이라 남지 않는다 |
 | `E3002` | 층에 로케이터 없음 |
 | `E3003` | 층에 UWB 세션 없음 |
@@ -501,6 +550,8 @@ initialize ─→ begin ─→ [UWB 좌표] ─┬─→ onPosition            (
 | `E3007` | 20초 안에 BLE 로 층을 못 찾음 — 기기가 BLE 스캔 시작 횟수를 제한할 때도 남음(문맥 `engine=13`, 잠시 뒤 다시 시작하면 풀림) |
 | `E3008` | 엔진이 찾은 층이 앱에서 지정한 층과 다름 |
 | `E3009` | 엔진 영역 이름에 맞는 콘솔 존이 없음 — 이벤트를 보내지 않음 |
+| `E3010` | 층에 BLE 전파지도가 없거나 쓸 수 없음 — 층만 알림(문맥 `reason`) |
+| `E3011` | BLE 기기 확인 실패 — 디바이스 이름은 등록 기기와 같은데 등록 MAC 과 다른 주소로 들림(문맥 `reason=mac_mismatch`). 그 신호는 쓰지 않음 |
 | `E4001` | UWB 세션 실패 |
 | `E4002` | 좌표 미산출 |
 | `E4003` | 로케이터 일부 미수신 — **WARN, 측위는 계속됩니다** |
