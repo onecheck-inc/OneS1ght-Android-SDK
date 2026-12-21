@@ -1,6 +1,6 @@
 {
   "platform": "android",
-  "currentVersion": "0.0.14",
+  "currentVersion": "0.0.15",
   "_readme": [
     "판올림마다 이 파일에 한 칸을 더한다. 비어 있으면 MCP 가 '변경 없음' 이라고 답할 근거가 없어",
     "에이전트가 추측으로 코드를 고치게 된다 — 그게 이 파일이 존재하는 이유다.",
@@ -315,6 +315,20 @@
       "summary": "좌표 전송 간격을 콘솔이 정한다(verify 응답 upload_interval_sec, 1~60초). 콘솔은 데모 키에만 2초를 주고, 그 밖의 키는 지금처럼 60초. 공개 API 변경 없음(iOS 0.2.9 와 같은 동작).",
       "action": "의존성 버전만 올리면 된다. SDK 코드는 고칠 것이 없다.",
       "changes": []
+    },
+    {
+      "from": "0.0.14",
+      "to": "0.0.15",
+      "breaking": false,
+      "summary": "UWB 를 쓸 수 없는 기기(Android 17 미만·UWB 칩 없음)에서, 그 건물에 콘솔 BLE 기기가 등록돼 있으면 FloorSession.begin() 이 E2001·E2002 대신 BLE 로 측위한다(층 onFloorDetected·좌표 onPosition, 구역 이벤트 없음). 초기화가 덜 끝났으면 begin() 이 마저 하고, 실패하면 기기 오류 대신 그 오류(키·네트워크)를 던진다. 라이브러리 매니페스트에 Android 11 이하 BLE 스캔용 BLUETOOTH·BLUETOOTH_ADMIN(maxSdkVersion 30)이 더해진다. 로그 코드 E2005(위치 서비스 꺼짐)·E3010(층에 BLE 전파지도 없음)·E3011(BLE 기기 확인 실패) 추가(모두 WARN). 공개 API 시그니처 변경 없음(iOS 0.2.10 과 같은 동작).",
+      "action": "① 의존성 버전만 올리면 된다. ② begin() 의 OsVersionTooLow·DeviceNotSupported catch 나 deviceAvailability·requestPermission(activity) 의 UNSUPPORTED 로 측위 화면을 숨기던 앱은, BLE 기기가 등록된 건물에서는 측위가 시작된다는 점을 반영한다 — 화면을 막을지는 begin() 의 throw 로만 정한다. BLE 측위에서는 구역 이벤트가 오지 않는다. ③ BLE 측위 권한은 SDK 가 묻지 않는다 — UNSUPPORTED 인 기기에서 앱이 ACCESS_FINE_LOCATION·ACCESS_COARSE_LOCATION 과 Android 12 이상 BLUETOOTH_SCAN 을 직접 요청한다(Snippets permission 단계). ④ SdkErrorCode 를 빠짐없는 when 으로 다루면 LOCATION_OFF·RADIO_MAP_UNAVAILABLE·BLE_DEVICE_UNVERIFIED 를 더하거나 else 를 둔다.",
+      "changes": [
+        {
+          "why": "UWB 를 쓸 수 없는 기기도 BLE 기기가 등록된 건물에서는 측위된다 — 이 기기에서 requestPermission 은 UNSUPPORTED 라 그 값으로 화면을 숨기면 BLE 측위를 막고, BLE 권한도 받지 못한다.",
+          "before": "when (OneS1ght.requestPermission(activity)) {\n    PermissionStatus.AUTHORIZED  -> { }\n    PermissionStatus.DENIED      -> showSettingsGuide()\n    PermissionStatus.UNSUPPORTED -> hidePositioningFeatures()\n}",
+          "after": "when (OneS1ght.requestPermission(activity)) {\n    PermissionStatus.AUTHORIZED  -> { }\n    PermissionStatus.DENIED      -> showSettingsGuide()\n    PermissionStatus.UNSUPPORTED -> requestBlePermissions()   // 위치 + Android 12 이상 BLUETOOTH_SCAN, 허용되면 begin()\n}\n// 측위 화면은 begin() 이 E2001·E2002 를 던질 때만 숨긴다(UWB·BLE 둘 다 안 되는 기기)."
+        }
+      ]
     }
   ],
   "planned": []
