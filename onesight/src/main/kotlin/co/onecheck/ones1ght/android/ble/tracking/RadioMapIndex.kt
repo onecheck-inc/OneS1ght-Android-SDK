@@ -141,6 +141,28 @@ internal class RadioMapIndex private constructor(
         const val PATH_LOSS_MIN_N = 0.8
         const val PATH_LOSS_MAX_N = 3.5
 
+        /** 기기 자리를 맞출 때 보는 후보 칸 수 — 그 기기가 가장 세게 들린 칸부터. */
+        const val ANCHOR_FIT_CANDIDATES = 64
+
+        /**
+         * 기기 [ai] 의 자리를 맞출 후보 칸 — 칸 번호 오름차순.
+         *
+         * 칸이 [ANCHOR_FIT_CANDIDATES] 이하면 모든 칸이다(예전과 같다 — 들리지 않은 칸도 후보다). 더 많으면 그 기기의
+         * 수집값([omniRaw])이 센 순서로 위 [ANCHOR_FIT_CANDIDATES] 칸이다 — 들리지 않은 칸(NaN)은 빼고, 같은 값이면 칸 번호가
+         * 작은 것 먼저. Android·iOS 공통 규칙이다.
+         *
+         * @param omniRaw 칸 × 기기 수집값(`ci * anchorCount + ai`).
+         */
+        internal fun anchorFitCandidates(omniRaw: FloatArray, anchorCount: Int, ai: Int, n: Int): IntArray {
+            if (n <= ANCHOR_FIT_CANDIDATES) return IntArray(n) { it }
+            val heard = (0 until n).filter { !omniRaw[it * anchorCount + ai].isNaN() }
+            return heard
+                .sortedWith(compareByDescending<Int> { omniRaw[it * anchorCount + ai] }.thenBy { it })
+                .take(ANCHOR_FIT_CANDIDATES)
+                .sorted()
+                .toIntArray()
+        }
+
         fun cleanRssi(rssi: Int, hitCount: Int, rssiMax: Int, rssiMin: Int): Double {
             return if (hitCount >= 4) {
                 (rssi.toDouble() * hitCount - rssiMax - rssiMin) / (hitCount - 2.0)
@@ -400,7 +422,9 @@ internal class RadioMapIndex private constructor(
                     var bestR0 = 0.0
                     var bestN = 0.0
                     var bestCand = -1
-                    for (cand in 0 until n) {
+                    // 기기 자리 후보는 이 기기가 가장 세게 들린 칸들만 본다 — 모든 칸을 보면 기기 수 × 칸 수² 라
+                    // 3,500칸 층에서 수 초가 걸렸다. 후보는 칸 번호 오름차순이라 같은 R² 면 예전처럼 번호가 작은 칸이 남는다.
+                    for (cand in anchorFitCandidates(omniRaw, a, ai, n)) {
                         val ax = cells[cand].cx
                         val ay = cells[cand].cy
                         var xSum = 0.0
