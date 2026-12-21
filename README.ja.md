@@ -40,7 +40,7 @@ SDK が実際に動作するには、キーと空間設定が先に用意され�
 
 ```kotlin
 dependencies {
-    implementation("com.ones1ght.sdk:android:0.0.14")
+    implementation("com.ones1ght.sdk:android:0.0.15")
 }
 ```
 

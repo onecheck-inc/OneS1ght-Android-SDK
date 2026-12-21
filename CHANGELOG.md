@@ -9,6 +9,31 @@
 
 ---
 
+## [0.0.15] — 2026-12-21
+
+공개 API 시그니처 변경 없음. iOS 0.2.10 과 같은 동작입니다.
+
+### 더함
+
+- **UWB 를 쓸 수 없는 기기에서 BLE 측위.** Android 17 미만이거나 UWB 칩이 없는 기기에서, 그 건물에 콘솔(스페이스 스튜디오 → BLE 탭)에
+  등록된 BLE 기기가 있으면 `FloorSession.begin()` 이 `E2001`·`E2002` 대신 BLE 로 층(`onFloorDetected`)과 좌표(`onPosition`)를
+  알립니다. 구역 이벤트는 나오지 않고, 전파지도가 없는 층은 층만 알립니다(`E3010`). 쓸 수 있는 등록 기기가 없으면 예전과 같이
+  `E2001`·`E2002` 를 던집니다. UWB 를 쓸 수 있는 기기는 그대로 UWB 로 측위합니다.
+- **`begin()` 이 덜 끝난 초기화를 마저 합니다.** UWB 를 쓸 수 없는 기기에서 초기화가 덜 끝났으면 `begin()` 이 마저 하고, 실패하면
+  기기 오류 대신 그 오류(키·네트워크)를 던집니다.
+- 좌표를 보낼 때 측위 신호(`uwb`·`ble`)를 함께 보냅니다. 콘솔 측위 데이터의 `signal` 칸에 남습니다.
+- 라이브러리 매니페스트에 Android 11 이하 BLE 스캔용 `BLUETOOTH`·`BLUETOOTH_ADMIN`(`maxSdkVersion 30`) 권한이 더해집니다.
+- 로그 코드 추가: `E2005`(위치 서비스 꺼짐) · `E3010`(층에 BLE 전파지도 없음) · `E3011`(BLE 기기 확인 실패). 모두 WARN 입니다.
+
+### 주의
+
+- BLE 측위 권한은 SDK 가 묻지 않습니다. 이 기기에서 `requestPermission(activity)` 는 팝업 없이 `UNSUPPORTED` 이므로, 앱이
+  `ACCESS_FINE_LOCATION`·`ACCESS_COARSE_LOCATION` 과 Android 12 이상 `BLUETOOTH_SCAN` 을 직접 받으세요.
+- `deviceAvailability` 와 `requestPermission(activity)` 는 UWB 기준의 답입니다. 이 값으로 측위 화면을 숨기면 BLE 측위도 막힙니다 —
+  화면을 막을지는 `begin()` 의 throw 로 정하세요.
+
+---
+
 ## [0.0.14] — 2026-12-17
 
 공개 API 변경 없음. 의존성 버전만 올리면 됩니다.
