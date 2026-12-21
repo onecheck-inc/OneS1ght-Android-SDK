@@ -111,8 +111,12 @@ class SessionCoordinatorTest {
 
         assertTrue(c.isPrepared)
         assertFalse(provider.isRunning)
-        // buildings 는 부르지 않는다 — /config 는 prepare() 가 키 해석을 위해 더한 호출
-        assertEquals(listOf("/api/sdk/v1/auth/verify", "/api/sdk/v1/config"), routes.paths())
+        // buildings 는 부르지 않는다 — /config 는 prepare() 가 키 해석을 위해 더한 호출,
+        // /positioning/ble-anchors 는 UWB 를 못 쓰는 기기의 층 탐지에 쓸 등록 기기 목록(2026-12-19)
+        assertEquals(
+            listOf("/api/sdk/v1/auth/verify", "/api/sdk/v1/config", "/api/sdk/v1/positioning/ble-anchors"),
+            routes.paths(),
+        )
         // verify 는 키 검증만 — 클라이언트 정보를 싣지 않는다
         val verify = body("/auth/verify")
         assertNull(verify["client"])

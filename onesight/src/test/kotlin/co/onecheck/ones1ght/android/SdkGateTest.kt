@@ -87,7 +87,9 @@ class SdkGateTest {
     /**
      * 새 계약의 핵심 — 실제 차단 지점은 begin() 이다. initialize 가 (가짜 키로) 실패해도
      * 세션은 이미 만들어져 floorSession() 은 열리고, begin() 에서 막힌다.
-     * 사유는 기기에 달렸다 — OS 미달이 먼저, 그다음이 칩.
+     * - 초기화가 덜 끝났으면 begin() 이 UWB 기기와 같이 준비부터 다시 하고, 그 오류(여기선 키 무효)가 그대로 나간다
+     *   (BLE 리뷰 ①, 2026-12-21 — 예전엔 UWB 를 못 쓰는 기기만 준비 없이 기기 오류를 던졌다).
+     * - 준비가 끝났고 쓸 수 있는 BLE 등록 기기가 없으면 사유는 기기에 달렸다 — OS 미달이 먼저, 그다음이 칩.
      */
     @Test fun beginIsTheOnlyDeviceGate() {
         for ((setup, expected) in listOf(
@@ -95,6 +97,7 @@ class SdkGateTest {
             ::unsupportedChip to SdkError.DeviceNotSupported::class,
         )) {
             setup()
+            h.routes.verifyStatus = 401
             try {
                 h.await { OneS1ght.initialize(h.context(), "ock_gate_probe_invalid", h.baseUrl()) }
             } catch (_: ApiError) {
@@ -103,11 +106,20 @@ class SdkGateTest {
             val session = OneS1ght.floorSession()
             try {
                 h.await { session.begin() }
+                fail("키가 무효인데 begin() 이 통과함")
+            } catch (e: ApiError) {
+                assertTrue("준비 오류가 UWB 기기와 같이 나간다: $e", e is ApiError.InvalidKey)
+            }
+
+            h.routes.verifyStatus = 200 // 키가 맞으면 — 등록 BLE 기기 없음 → 기기 오류
+            try {
+                h.await { session.begin() }
                 fail("미지원 기기에서 begin() 이 통과함")
             } catch (e: SdkError) {
                 assertEquals(expected, e::class)
             }
             assertEquals("막힌 begin() 은 내장 provider 를 만들지 않는다", 0, h.builtInCreated)
+            assertEquals("BLE provider 도 만들지 않는다", 0, h.bleCreated)
             h.await { OneS1ght.reset() }
         }
     }

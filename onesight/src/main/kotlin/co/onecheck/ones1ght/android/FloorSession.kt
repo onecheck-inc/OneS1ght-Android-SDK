@@ -18,6 +18,7 @@ package co.onecheck.ones1ght.android
 //
 
 import androidx.annotation.MainThread
+import co.onecheck.ones1ght.android.ble.BleFloorProvider
 import co.onecheck.ones1ght.android.model.Floor
 import co.onecheck.ones1ght.android.model.ZoneEvent
 import co.onecheck.ones1ght.android.positioning.PositioningProvider
@@ -36,7 +37,12 @@ public class FloorSession internal constructor() {
     /** 구역 체류 — dwellSeconds 도달 시 1회 (반복 발화 없음). 초 단위. */
     @Volatile public var onZoneDwell: DwellListener? = null
 
-    /** 실시간 좌표 (도면 로컬 미터) — 지도에 내 위치를 그리는 표준 훅. */
+    /**
+     * 실시간 좌표 (도면 로컬 미터) — 지도에 내 위치를 그리는 표준 훅.
+     *
+     * UWB 를 못 쓰는 기기는 BLE 전파지도로 계산한 좌표가 같은 훅으로 온다. 이때는 서 있는 동안 같은 좌표가 되풀이해
+     * 오고 높이(z)는 0 이다.
+     */
     @Volatile public var onPosition: PositionListener? = null
 
     /** 존 이벤트 서버 응답의 개인화 액션 — (zoneId, triggers). */
@@ -59,6 +65,9 @@ public class FloorSession internal constructor() {
      * `OneS1ght.floors(buildingId)` 가 주는 `Floor.id` 와 같은 값이다 — 그 층으로 `setFloorMap` 하면 된다. 어느 provider
      * 로 시작해도 온다(앱이 만든 [UwbPositioningProvider] 의 `onFloorDetected` — 엔진 층 번호 — 는 따로 그대로 불린다).
      * 층을 바꾸려고 측위를 끄지 말 것 — 가동 중 `setFloorMap` 은 안전하고 세션을 유지한다.
+     *
+     * UWB 를 못 쓰는 기기는 콘솔에 등록된 고정 BLE 기기의 신호로 층을 찾아 같은 훅으로 알린다. 등록된 기기가 20초 동안
+     * 하나도 들리지 않으면 `null` 을 주고, 스캔은 계속해 다시 들리면 층 ID 를 다시 준다.
      */
     @Volatile public var onFloorDetected: SessionFloorListener? = null
 
@@ -99,21 +108,46 @@ public class FloorSession internal constructor() {
     // MARK: - 제어
 
     /**
-     * 측위 시작 (매장 진입 시) — 내장 UWB 측위를 쓴다.
+     * 측위 시작 (매장 진입 시). 어느 방식으로 측위할지는 이때 기기를 보고 한 번 정한다(도중에 바뀌지 않는다).
      *
-     * 순서: Android 17 미만 → [SdkError.OsVersionTooLow] · UWB 칩 없음 → [SdkError.DeviceNotSupported]
-     * → 내장 provider 재사용 → (준비 안 됐으면 준비, 됐으면 키 재조회 재시도) → 가동.
+     * - UWB 를 쓸 수 있는 기기(Android 17 이상 + UWB 칩 있음) → 내장 UWB 측위.
+     *   내장 provider 재사용 → (준비 안 됐으면 준비, 됐으면 키 재조회 재시도) → 가동.
+     * - UWB 를 못 쓰는 기기(Android 17 미만, 또는 UWB 칩 없음) → 콘솔에 등록된 고정 BLE 기기 중 쓸 수 있는 것(MAC 을 읽을 수
+     *   있는 기기)이 있으면 BLE 로 간다. 초기화가 덜 끝났으면 내장 측위와 같이 이때 마저 한다(실패하면 그 오류).
+     *   BLE 스캔으로 층을 찾아 [onFloorDetected] 로 알리고, 그 층에 BLE 전파지도가 있으면 좌표도 낸다(없으면 층만).
+     *   이 경우 구역 이벤트는 아직 나오지 않는다. 등록 기기 목록은 begin 마다 새로 받고, 측위 중에 콘솔에서 바꾸면
+     *   앱을 다시 켜지 않아도 반영된다.
+     * - UWB 를 못 쓰고 쓸 수 있는 등록 BLE 기기도 없으면 전과 같은 오류다 — Android 17 미만 → [SdkError.OsVersionTooLow] ·
+     *   UWB 칩 없음 → [SdkError.DeviceNotSupported].
      *
      * @throws SdkError.NotInitialized · SdkError.NotIdentified · SdkError.DeviceNotSupported · SdkError.OsVersionTooLow
      */
     @JvmSynthetic
     public suspend fun begin(): Unit = OneS1ght.onCore {
-        requirePositioningDevice()
+        val blocked = positioningDeviceError()
         val context = OneS1ght.appContext
-        if (OneS1ght.coordinatorRef == null || context == null) throw SdkError.NotInitialized()
-
-        val hub = builtInProvider ?: SdkWiring.builtInProviderFactory(context).also { builtInProvider = it }
-        start(hub)
+        val coordinator = OneS1ght.coordinatorRef
+        if (blocked == null) {
+            if (coordinator == null || context == null) throw SdkError.NotInitialized()
+            val hub = builtInProvider ?: SdkWiring.builtInProviderFactory(context).also { builtInProvider = it }
+            start(hub)
+        } else {
+            // UWB 를 못 쓰는 기기 — 쓸 수 있는 등록 BLE 기기가 있을 때만 BLE 로 간다. 없으면 전과 같은 오류다.
+            if (coordinator == null || context == null) throw blocked
+            // 초기화가 덜 끝났으면(네트워크가 잠깐 끊겼다) UWB 갈래의 start() 와 같이 먼저 준비한다 — 실패하면 그 오류가
+            // UWB 갈래와 같은 길로 나간다. 예전엔 준비 없이 목록도 안 받아 BLE 로 갈 기기에서 기기 오류를 던졌다.
+            if (!coordinator.isPrepared) coordinator.prepare()
+            // 켤 때마다 새로 받는다 — 앱을 켜 둔 채(측위는 안 하는 동안) 콘솔에서 바꾼 것도 반영한다. 옛 서버(404)였어도
+            // 다시 묻는다(그 사이 서버가 올라갔을 수 있다). 못 받으면 받아 둔 목록이다.
+            coordinator.refreshBleAnchorsOnBegin()
+            // provider 와 같은 거르기로 본다 — MAC 을 읽을 수 없는 기기·빈 건물/층 ID 뿐이면 BLE 로 가 봐야 곧바로 닫힌다.
+            if (!BleFloorProvider.hasUsableAnchors(coordinator.bleAnchorFloors.orEmpty())) throw blocked
+            val ble = bleProvider ?: SdkWiring.bleProviderFactory(context).also { bleProvider = it }
+            // 앱이 직접 켜는 것 — 받아 둔 전파지도는 버리고 새로 받는다(측위를 끈 동안 콘솔에서 바뀐 맞춤 위치·정북을 놓치지 않게).
+            // 배경에 다녀오는 멈춤·켜기는 이 길을 타지 않아 지도를 다시 받지 않는다.
+            (ble as? BleFloorProvider)?.forgetRadioMaps()
+            start(ble)
+        }
     }
 
     /** [begin] 의 Java 판. */
@@ -195,6 +229,9 @@ public class FloorSession internal constructor() {
     /** 내장 provider 재사용 (재시작 대비) — 한 번 만들면 프로세스 끝까지 같은 인스턴스. */
     private var builtInProvider: PositioningProvider? = null
 
+    /** UWB 를 못 쓰는 기기가 쓰는 BLE 층 탐지 provider — 마찬가지로 한 번 만들어 재사용한다. */
+    private var bleProvider: PositioningProvider? = null
+
     /**
      * 가동 공통 경로 — 주입 provider 도 같은 대우를 받는다.
      *
@@ -222,9 +259,15 @@ public class FloorSession internal constructor() {
 
     /** 기기를 막는 곳 — initialize 는 기기를 보지 않는다. 내장 측위를 쓰는 begin 만 부른다. */
     private fun requirePositioningDevice() {
+        positioningDeviceError()?.let { throw it }
+    }
+
+    /** 이 기기가 내장(UWB) 측위를 못 쓰는 이유. 쓸 수 있으면 null. */
+    private fun positioningDeviceError(): SdkError? {
         val capability = SdkWiring.deviceCapability
-        if (capability.sdkInt < MIN_POSITIONING_SDK) throw SdkError.OsVersionTooLow()
-        if (!capability.hasUwbHardware()) throw SdkError.DeviceNotSupported()
+        if (capability.sdkInt < MIN_POSITIONING_SDK) return SdkError.OsVersionTooLow()
+        if (!capability.hasUwbHardware()) return SdkError.DeviceNotSupported()
+        return null
     }
 
     /** ZoneEvent → 분리된 리스너. */
@@ -247,6 +290,7 @@ public class FloorSession internal constructor() {
         onFloorDetected = null
         onStopped = null
         builtInProvider = null
+        bleProvider = null
     }
 
     internal companion object {

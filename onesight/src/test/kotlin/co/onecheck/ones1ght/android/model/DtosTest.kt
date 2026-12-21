@@ -89,6 +89,26 @@ class DtosTest {
         )
     }
 
+    /** 점마다 측위 신호를 소문자로 싣는다 — 서버는 "uwb"·"ble" 두 값만 받는다(그 밖은 422). */
+    @Test fun positionBulkEncodesSignalPerPoint() {
+        val s = SdkJson.encodeToString(
+            ReqPositionBulk(
+                "p1", "v-20261220-001", "Android",
+                listOf(
+                    PositionPoint("14", Coordinates(1.0, 2.0, 0.5), "2026-12-20T00:00:00.000Z", PositionSignal.UWB),
+                    PositionPoint("14", Coordinates(3.0, 4.0, 0.0), "2026-12-20T00:00:00.250Z", PositionSignal.BLE),
+                ),
+            ),
+        )
+        assertEquals(
+            """{"profile_id":"p1","visitor_id":"v-20261220-001","platform_name":"Android","points":[""" +
+                """{"floor_id":"14","coordinates":{"x":1.0,"y":2.0,"z":0.5},"captured_at":"2026-12-20T00:00:00.000Z","signal":"uwb"},""" +
+                """{"floor_id":"14","coordinates":{"x":3.0,"y":4.0,"z":0.0},"captured_at":"2026-12-20T00:00:00.250Z","signal":"ble"}]}""",
+            s,
+        )
+        assertEquals(listOf("\"uwb\"", "\"ble\""), PositionSignal.values().map { SdkJson.encodeToString(it) })
+    }
+
     @Test fun nullFieldsAreOmitted() {
         assertEquals("""{"platform_name":"Android"}""", SdkJson.encodeToString(ReqVerify("Android")))
     }

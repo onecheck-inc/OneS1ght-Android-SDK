@@ -16,9 +16,10 @@ arguments — plus the Android-only `SdkError.BuildingNotSet`, see [CHANGELOG](C
 
 | Item | Requirement |
 |---|---|
-| Positioning | **Android 17 (API 37)+** · UWB **DL-TDoA** capable device · Bluetooth LE (floor detection) |
+| UWB positioning | **Android 17 (API 37)+** · UWB **DL-TDoA** capable device · Bluetooth LE (floor detection) |
+| BLE positioning | Devices that cannot use UWB (Android 8.0+) · Bluetooth LE · BLE devices registered in the console — see [BLE positioning](#ble-positioning) |
 | Tested devices | Google Pixel 10 Pro · Samsung Galaxy S25+ (SM-S936N, Android 17). Other models are untested — UWB chip features differ by device, so check positioning on your target devices first |
-| Package | **Android 8.0 (API 26)+** (`minSdk 26`). Below Android 17, or on devices without UWB, the app runs normally; only positioning stays inactive (`OS_VERSION_TOO_LOW` / `E2001`) |
+| Package | **Android 8.0 (API 26)+** (`minSdk 26`). Below Android 17, or on devices without UWB, the app runs normally; positioning runs over BLE (when BLE devices are registered in the console) or stays inactive (`OS_VERSION_TOO_LOW` / `E2001`) |
 | Build | Your app: `compileSdk` 37 · JVM target **1.8+** (Java 8+). The SDK itself is compiled with Java 17 — your app does not need to target 17 |
 | Language | Works from Java 8+ / Kotlin 1.9+ apps |
 
@@ -28,7 +29,8 @@ You also need keys and a configured space before the SDK does anything useful:
 |---|---|
 | SDK key (`ock_sdk_…`) | OneS1ght Console → **Mobile SDK** |
 | Building · floor · locator setup | Your platform administrator (done at install) |
-| Zones | OneS1ght Console → **Space** |
+| Zones | OneS1ght Console → **Space Studio** |
+| BLE devices · radio map (BLE positioning) | OneS1ght Console → **Space Studio** → **BLE** tab |
 
 ---
 
@@ -54,10 +56,10 @@ dependencyResolutionManagement {
 }
 ```
 
-Your app module needs `minSdk = 26` or higher. Positioning itself runs only on Android 17 (API 37)+ —
-below that `deviceAvailability` is `OS_VERSION_TOO_LOW`, `requestPermission(activity)` returns `UNSUPPORTED`
-without a prompt, and `begin()` throws `SdkError.OsVersionTooLow` (`E2001`). Everything else
-(initialize, spaces, profiles) works on every supported OS.
+Your app module needs `minSdk = 26` or higher. UWB positioning runs only on Android 17 (API 37)+ —
+below that `deviceAvailability` is `OS_VERSION_TOO_LOW` and `requestPermission(activity)` returns `UNSUPPORTED`
+without a prompt; `begin()` positions over BLE when BLE devices are registered in the console ([BLE positioning](#ble-positioning)),
+and otherwise throws `SdkError.OsVersionTooLow` (`E2001`). Everything else (initialize, spaces, profiles) works on every supported OS.
 
 > Upgrading from 0.0.8? Nothing to change — only the positioning engine was updated (UWB sessions on Galaxy S25+).
 > Upgrading from 0.0.7? No API change. The SDK's Gson R8 rule now covers only the positioning engine — if your app's
@@ -77,8 +79,8 @@ without a prompt, and `begin()` throws `SdkError.OsVersionTooLow` (`E2001`). Eve
 > `com.ones1ght.sdk:android`); package names are the same.
 
 The library's own manifest declares `RANGING`, `BLUETOOTH_SCAN`, `ACCESS_FINE_LOCATION`,
-`ACCESS_COARSE_LOCATION`, `INTERNET`, `ACCESS_NETWORK_STATE` and `CHANGE_NETWORK_STATE` —
-these are merged into your app automatically. You do not add them yourself.
+`ACCESS_COARSE_LOCATION`, `INTERNET`, `ACCESS_NETWORK_STATE` and `CHANGE_NETWORK_STATE`, plus
+`BLUETOOTH` and `BLUETOOTH_ADMIN` for Android 11 and below — these are merged into your app automatically. You do not add them yourself.
 
 ---
 
@@ -125,10 +127,8 @@ step (Step 5) — only your app knows which floor to use.
 
 ```kotlin
 when (OneS1ght.deviceAvailability) {
-    DeviceAvailability.AVAILABLE            -> { }
-    DeviceAvailability.OS_VERSION_TOO_LOW   -> showNotice("Requires Android 17 or later")
-    DeviceAvailability.DEVICE_NOT_SUPPORTED -> showNotice("This device does not support UWB")
-    else                                    -> showNotice("Positioning is not available")
+    DeviceAvailability.AVAILABLE -> { }                        // UWB positioning
+    else                         -> requestBlePermissions()    // BLE positioning — the app requests the permissions (Step 6 "BLE positioning")
 }
 ```
 
@@ -139,6 +139,9 @@ over. Read before that on Android 17+, it cannot check the chip and answers `DEV
 
 It checks that the device has a UWB chip. The rare device that has the chip but not DL-TDoA
 support is caught when positioning starts, and logged as `E2002`.
+
+⚠️ **This is the answer for UWB positioning.** Even when it is not `AVAILABLE`, `begin()` positions over BLE
+if BLE devices are registered in the console — do not block your positioning screens on this value.
 
 ---
 
@@ -151,7 +154,7 @@ Android requests the positioning permissions in one call — there is no separat
 when (OneS1ght.requestPermission(activity)) {
     PermissionStatus.AUTHORIZED  -> { /* ready to start positioning */ }
     PermissionStatus.DENIED      -> showSettingsGuide()      // no re-prompt — send to Settings
-    PermissionStatus.UNSUPPORTED -> showUnsupportedNotice()
+    PermissionStatus.UNSUPPORTED -> requestBlePermissions()     // device cannot use UWB — BLE positioning
     else                         -> showUnsupportedNotice()
 }
 ```
@@ -176,7 +179,7 @@ location is requested alongside it.
 "Approximate" or refuses nearby devices, the result is `DENIED`.
 
 ⚠️ If `deviceAvailability != AVAILABLE`, this returns `UNSUPPORTED` immediately with no
-system prompt. If all three are already granted, it returns `AUTHORIZED`
+system prompt — on such devices the app requests the BLE positioning permissions itself ([BLE positioning](#ble-positioning)). If all three are already granted, it returns `AUTHORIZED`
 immediately, also with no prompt. Otherwise the request times out after 30 seconds and
 resolves to `DENIED`.
 
@@ -192,7 +195,8 @@ automatically — you don't add them yourself.
 |---|---|
 | `INTERNET` · `ACCESS_NETWORK_STATE` · `CHANGE_NETWORK_STATE` | OneS1ght server; positioning engine license and geofences |
 | `RANGING` | UWB positioning (Android 17+) |
-| `BLUETOOTH_SCAN` (no `neverForLocation`) | The engine picks the floor from BLE scan results |
+| `BLUETOOTH_SCAN` (no `neverForLocation`) | The engine picks the floor from BLE scan results · BLE positioning (Android 12+) |
+| `BLUETOOTH` · `BLUETOOTH_ADMIN` (`maxSdkVersion` 30) | BLE positioning (Android 11 and below) |
 | `ACCESS_FINE_LOCATION` · `ACCESS_COARSE_LOCATION` | Precise location for positioning |
 
 ⚠️ Because they are merged, your app is treated as using location and nearby devices (Play Console declarations)
@@ -204,6 +208,8 @@ even on screens that never start positioning. If your app uses the SDK only for 
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.RANGING" tools:node="remove" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" tools:node="remove" />
+    <uses-permission android:name="android.permission.BLUETOOTH" tools:node="remove" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" tools:node="remove" />
 </manifest>
@@ -338,10 +344,10 @@ session.begin(new Callback<Void>() {
 `floorSession()` always returns the same instance — the UWB radio, positioning engine and
 coordinate buffer are one per device, so multiple sessions would physically collide.
 
-⚠️ **Call `begin()` after the permission is granted.** Without the permission, `begin()`
-does not throw: the session starts but produces no positions, and `E2003` is logged. A
+⚠️ **Call `begin()` after the permission is granted.** With UWB positioning, calling it without the permission does
+not throw: the session starts but produces no positions, and `E2003` is logged. A
 second `begin()` while that session is still running is ignored — so after the user grants
-the permission, call `end()` first and then `begin()` again.
+the permission, call `end()` first and then `begin()` again (with BLE positioning the session closes — see [BLE positioning](#ble-positioning)).
 
 ℹ️ `begin(provider)` takes a custom positioning source. Zone callbacks (`onZoneEnter` · `onZoneExit` ·
 `onZoneDwell`), `onFloorDetected` and `pause()`/`resume()` reach the session the same way for any provider —
@@ -390,6 +396,46 @@ re-establishes where you are.
 [I4001] Positioning started — visitor=v-20260928-001
 [I4002] Positioning stopped — visitor=v-20260928-001
 ```
+
+### BLE positioning
+
+On devices that cannot use UWB (below Android 17, or no UWB chip), `begin()` positions with the BLE devices registered in
+the console (**Space Studio** → **BLE** tab). If no usable device is registered, it throws `SdkError.OsVersionTooLow` (`E2001`) ·
+`SdkError.DeviceNotSupported` (`E2002`) as before. Devices that can use UWB position over UWB even when BLE devices are registered.
+
+| Item | BLE positioning |
+|---|---|
+| Floor | Finds the floor by the master device set for each floor and reports it through `onFloorDetected`. `null` when no registered device is heard for 20 seconds |
+| Coordinates | Computed from the floor's radio map and the phone's motion sensors, delivered through `onPosition` — the same floor-local meters as UWB, `z` is 0, and the same coordinate keeps coming while the user stands still |
+| Floor without a radio map | Floor only, no coordinates (`E3010`) |
+| Zone events | Not delivered (`onZoneEnter` · `onZoneExit` · `onZoneDwell` · `onTriggers`) |
+| `pause()` | Stops coordinates only — `resume()` continues right away |
+| Background | Positioning stops and restarts when the app returns to the foreground (same as UWB) |
+| Console changes | Changes to BLE devices · master · radio map apply without restarting the app |
+
+**Your app requests the permissions itself.** On these devices `requestPermission(activity)` returns `UNSUPPORTED` without
+a prompt and `deviceAvailability` answers for UWB, so do not block your positioning screens on either value.
+
+| Permission | Applies to |
+|---|---|
+| `ACCESS_FINE_LOCATION` · `ACCESS_COARSE_LOCATION` | All versions |
+| `BLUETOOTH_SCAN` | Android 12 and above |
+
+```kotlin
+private val blePermissions =
+    registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        if (result.isNotEmpty() && result.values.all { it }) startPositioning()   // all granted → begin()
+    }
+
+fun requestBlePermissions() {
+    val permissions = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) permissions += Manifest.permission.BLUETOOTH_SCAN
+    blePermissions.launch(permissions.toTypedArray())
+}
+```
+
+If the BLE scan cannot start, the session closes after `begin()` has returned — `onStopped(ENGINE_FAILED)` arrives and
+`E2003` (permission denied) · `E2004` (Bluetooth off) · `E2005` (device location services off) is logged. Fix the cause and call `begin()` again.
 
 ---
 
@@ -463,7 +509,7 @@ server responds — if the network is down you get the former but not the latter
 | Background | pause + flush |
 | `end()` | flush remainder |
 
-⚠️ UWB is **foreground only** on Android. Positioning stops in the background and resumes
+⚠️ UWB and BLE positioning are **foreground only** on Android. Positioning stops in the background and resumes
 when you return — this is a platform limit, same as iOS.
 
 ⚠️ The buffer is in memory. Coordinates not yet uploaded are lost if the app is killed.
@@ -479,7 +525,9 @@ Every failure carries a code. Include it when contacting support.
 | App runs but no coordinates | `E3007` · `E2004` · `E2003` · `E4002` | Floor found over BLE (nearby devices allowed, Bluetooth on)? → locator placement |
 | Zone events never fire | `E3009` · `E3004` | Floor set (`setFloorMap`)? Do console zone names match the installed areas? |
 | Data lands on another floor | `E3008` | The floor set in the app vs. the floor the engine detected |
-| Fails on specific devices | `E2001` · `E2002` | Android 17 / UWB DL-TDoA capable? |
+| Fails on specific devices | `E2001` · `E2002` | Android 17 / UWB DL-TDoA capable? If not, are BLE devices registered in the console? |
+| BLE positioning closes right after `begin()` | `E2003` · `E2004` · `E2005` | Location · nearby devices permissions, Bluetooth and device location services on |
+| BLE positioning reports the floor but no coordinates | `E3010` | The floor's radio map (Console Space Studio → BLE tab) |
 | Permission prompt never returns | `E2003` | Denied once — guide to Settings |
 | Started with Bluetooth off | `E2004` | Turn Bluetooth on in Quick Settings → start positioning again |
 | 401 right after integration | `E1002` | Key status and environment (production/development) |
@@ -496,6 +544,7 @@ Every failure carries a code. Include it when contacting support.
 | `E2002` | Device does not support UWB (or has no Bluetooth — context `engine=3 … unsupported`) |
 | `E2003` | Positioning permission denied |
 | `E2004` | Bluetooth is off |
+| `E2005` | Device location services are off — BLE positioning cannot start |
 | `E3001` | No building for `setFloorMap(floor)` (`SdkError.BuildingNotSet`) — `begin()` without a floor is normal and is not logged |
 | `E3002` | No locators on floor |
 | `E3003` | No UWB session on floor |
@@ -504,6 +553,8 @@ Every failure carries a code. Include it when contacting support.
 | `E3007` | Floor not detected over BLE within 20 s — also raised when the device rate-limits BLE scan starts (context `engine=13`; starting again after a moment clears it) |
 | `E3008` | Engine floor differs from the floor set in the app |
 | `E3009` | Engine area name matches no console zone — event not sent |
+| `E3010` | No usable BLE radio map on the floor — floor only (context `reason`) |
+| `E3011` | BLE device not verified — heard with the device name of a registered device but at an address other than its registered MAC (context `reason=mac_mismatch`). That signal is not used |
 | `E4001` | UWB session failed |
 | `E4002` | No position fix |
 | `E4003` | Some locators not received — **WARN, positioning continues** |

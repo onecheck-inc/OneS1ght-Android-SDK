@@ -62,6 +62,12 @@ internal class FacadeRoutes : Dispatcher() {
      */
     @Volatile var spaceKey: String? = null
 
+    /** 콘솔 `/positioning/ble-anchors` 응답. 기본은 null — 등록된 기기 없음(`{}`). */
+    @Volatile var bleAnchorsBody: String? = null
+
+    /** 위 경로의 응답 코드 — 404 는 이 경로가 없는 옛 서버다. */
+    @Volatile var bleAnchorsStatus: Int = 200
+
     override fun dispatch(request: RecordedRequest): MockResponse {
         val path = request.requestUrl?.encodedPath ?: (request.path ?: "")
         requests.add(FacadeRequest(path, request.getHeader("X-SDK-Key")))
@@ -79,6 +85,7 @@ internal class FacadeRoutes : Dispatcher() {
                      "geo_base_url": "https://space.facade.test"${spaceKey?.let { ", \"geo_sdk_key\": \"$it\"" } ?: ""} }""",
             )
             // 공간 조회 — 도면(1x1 PNG)·앵커 1개·구역 1개. enableSpaceService 일 때만 불린다.
+            path.endsWith("/positioning/ble-anchors") -> json(bleAnchorsBody ?: "{}", bleAnchorsStatus)
             path.endsWith("/plan") -> json(
                 """{"has_plan":true,"floor_name":"F1","plan":{"image":
                      {"data_url":"data:image/png;base64,$PNG_1X1","width_m":10.0,
@@ -122,6 +129,10 @@ internal class JavaInteropHarness private constructor() {
     /** 내장 provider 자리에 넣을 것 — 기본은 [mock]. 만든 횟수는 [builtInCreated]. */
     var builtIn: PositioningProvider = mock
     @Volatile var builtInCreated: Int = 0
+
+    /** BLE 층 탐지 provider 자리에 넣을 것 — 내장 provider 와 구분되게 따로 둔다. 만든 횟수는 [bleCreated]. */
+    val bleMock = MockPositioningProvider()
+    @Volatile var bleCreated: Int = 0
 
     /** runCurrent 를 돌리는 스레드 — 코어 디스패처의 "메인 스레드" 자리. */
     val coreThread: Thread = Thread.currentThread()
@@ -200,6 +211,10 @@ internal class JavaInteropHarness private constructor() {
         SdkWiring.builtInProviderFactory = {
             builtInCreated += 1
             builtIn
+        }
+        SdkWiring.bleProviderFactory = {
+            bleCreated += 1
+            bleMock
         }
         FloorSession.shared.clearForTest()
     }

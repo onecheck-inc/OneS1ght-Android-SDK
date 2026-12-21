@@ -2,6 +2,7 @@ package co.onecheck.ones1ght.android.runtime
 
 import co.onecheck.ones1ght.android.model.Coordinates
 import co.onecheck.ones1ght.android.model.PositionPoint
+import co.onecheck.ones1ght.android.model.PositionSignal
 import co.onecheck.ones1ght.android.positioning.MockPositioningProvider
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
@@ -43,7 +44,7 @@ class UploadPipelineTest {
         }
     }
 
-    private fun point(i: Int) = PositionPoint("F", Coordinates(i.toDouble(), 0.0, 0.0), "t$i")
+    private fun point(i: Int) = PositionPoint("F", Coordinates(i.toDouble(), 0.0, 0.0), "t$i", PositionSignal.UWB)
 
     // MARK: - S1 — 전송 중 empty()
 

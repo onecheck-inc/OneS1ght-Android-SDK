@@ -198,12 +198,23 @@ internal data class ReqZoneEvent(
     @SerialName("platform_name") val platformName: String,
 )
 
+/**
+ * 좌표를 어떤 신호로 잡았나 — points[] 의 `signal`. 서버는 이 두 값만 받는다(그 밖은 422). 필드가 없으면 서버가
+ * "uwb" 로 보지만(옛 SDK) 이 SDK 는 늘 싣는다. Vision 좌표와 합칠 때 신호별로 다루려고 점마다 붙인다(2026-12-20).
+ */
+@Serializable
+internal enum class PositionSignal {
+    @SerialName("uwb") UWB,
+    @SerialName("ble") BLE,
+}
+
 /** /positioning/logs 의 points[] 요소. */
 @Serializable
 internal data class PositionPoint(
     @SerialName("floor_id") val floorId: String,
     @Serializable(with = CoordinatesSerializer::class) val coordinates: Coordinates,
     @SerialName("captured_at") val capturedAt: String,
+    val signal: PositionSignal,
 )
 
 /** POST /positioning/logs — 좌표 벌크(봉투 1회 + points[] 반복, 요청당 ≤500). */
@@ -341,6 +352,104 @@ internal data class ResSdkConfig(
     @SerialName("google_map_key") val googleMapKey: String? = null,
     @SerialName("geo_sdk_key") val geoSdkKey: String? = null,
     @SerialName("geo_base_url") val geoBaseUrl: String? = null,
+)
+
+/**
+ * GET /positioning/ble-anchors 응답 — 이 키의 고객사가 등록한 고정 BLE 기기를 건물·층으로 묶은 목록.
+ * BLE 스캔 결과와 맞춰 지금 있는 층을 고르는 데 쓴다(iOS 와 같은 응답).
+ */
+@Serializable
+internal data class ResBleAnchors(
+    val floors: List<BleAnchorFloor> = emptyList(),
+)
+
+/** 한 층에 등록된 고정 BLE 기기들. 건물·층 ID 는 공간 조회(`floors(buildingId)`)가 주는 값과 같다. */
+@Serializable
+internal data class BleAnchorFloor(
+    @SerialName("building_id") val buildingId: String = "",
+    @SerialName("floor_id") val floorId: String = "",
+    val anchors: List<BleAnchor> = emptyList(),
+)
+
+/**
+ * 등록된 고정 BLE 기기 하나. 스캔 결과와는 [mac] 으로만 맞춘다(스캔 주소 또는 광고 안에 든 MAC — [co.onecheck.ones1ght.android.ble.BleAnchorMatcher]).
+ * [name] 은 디바이스 이름(콘솔에서 붙인 별칭)이다 — 맞추는 데 쓰지 않고, 같은 이름이 다른 MAC 으로 들리면 알리는 데만 쓴다(E3011).
+ * 위치([x]·[y]·[z])는 GeoSpace 층 로컬 미터다(원점 도면 왼쪽 아래, y 위로 — 좌표 콜백·서버 좌표와 같은 기준).
+ */
+@Serializable
+internal data class BleAnchor(
+    val id: Long = 0,
+    /** 디바이스 이름 — 콘솔에서 붙인 별칭. */
+    val name: String = "",
+    /** 콘솔은 반드시 받는다(보안). 옛 데이터라 없거나 읽을 수 없으면 이 기기는 맞추지 않는다. */
+    val mac: String? = null,
+    val x: Double? = null,
+    val y: Double? = null,
+    val z: Double? = null,
+    /**
+     * 그 층의 마스터 기기인가(층마다 한 대). 마스터가 들리면 그 층으로 바로 정한다 — 등록 기기가 많은 층으로 쏠리지 않게.
+     * 이 값이 없는 옛 서버는 false(모든 기기로 정하는 예전 규칙).
+     */
+    @SerialName("is_master") val isMaster: Boolean = false,
+)
+
+/**
+ * GET /positioning/buildings/{buildingId}/floor/{floorId}/radio-map 응답 — 한 층의 BLE 전파지도.
+ * 층을 잡은 뒤 한 번 받아 좌표 계산에 쓴다. 전파지도가 없는 층은 [hasMap] 이 false 이고 나머지가 비어 온다.
+ *
+ * 칸 좌표는 수집한 그대로다(방 모서리가 0,0). 도면 좌표 = 칸 좌표 + ([offsetX], [offsetY]).
+ */
+@Serializable
+internal data class ResRadioMap(
+    @SerialName("building_id") val buildingId: String = "",
+    @SerialName("floor_id") val floorId: String = "",
+    @SerialName("has_map") val hasMap: Boolean = false,
+    val version: Int = 0,
+    /** 일부 칸만 수집한 지도인가 — 이 SDK 는 아직 다루지 않는다. */
+    val sparse: Boolean = false,
+    /** 칸 한 변(m). */
+    @SerialName("grid_size_m") val gridSizeM: Double? = null,
+    /** 도면 위쪽(+y)을 볼 때의 나침반 값(도). 모르면 null — 걸으면서 찾는다. */
+    @SerialName("map_north_compass_deg") val mapNorthCompassDeg: Double? = null,
+    @SerialName("offset_x") val offsetX: Double = 0.0,
+    @SerialName("offset_y") val offsetY: Double = 0.0,
+    val cells: List<RadioMapCell> = emptyList(),
+    val devices: List<RadioMapDevice> = emptyList(),
+)
+
+/** 전파지도의 칸 하나. [status] 가 `BLOCKED` 면 들어갈 수 없는 칸이다. */
+@Serializable
+internal data class RadioMapCell(
+    @SerialName("grid_no") val gridNo: Int = 0,
+    @SerialName("grid_x") val gridX: Int = 0,
+    @SerialName("grid_y") val gridY: Int = 0,
+    val x0: Double = 0.0,
+    val x1: Double = 0.0,
+    val y0: Double = 0.0,
+    val y1: Double = 0.0,
+    val cx: Double = 0.0,
+    val cy: Double = 0.0,
+    val status: String = "",
+    @SerialName("scan_count") val scanCount: Int = 0,
+)
+
+/**
+ * 등록 기기 하나의 수집값. 같은 자리끼리 한 줄이다 — `gridNo[i]` 칸에서 `round[i]` 방향(1~4)으로 잰 값이
+ * `rssi[i]`·`rssiMin[i]`·`rssiMax[i]`·`hitCount[i]`. 줄마다 이름을 붙이지 않는 것은 응답 크기 때문이다.
+ */
+@Serializable
+internal data class RadioMapDevice(
+    /** 등록 기기 번호 — [BleAnchor.id] 와 같다. */
+    @SerialName("anchor_id") val anchorId: Long = 0,
+    /** 수집할 때 들린 주소. */
+    val mac: String = "",
+    @SerialName("grid_no") val gridNo: List<Int> = emptyList(),
+    val round: List<Int> = emptyList(),
+    val rssi: List<Int> = emptyList(),
+    /** 최소·최대는 없는 줄이 있다(null). */
+    @SerialName("rssi_min") val rssiMin: List<Int?> = emptyList(),
+    @SerialName("rssi_max") val rssiMax: List<Int?> = emptyList(),
+    @SerialName("hit_count") val hitCount: List<Int> = emptyList(),
 )
 
 /**

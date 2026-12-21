@@ -76,3 +76,46 @@ internal fun ConfigChange.Companion.parse(event: String, data: String): Pair<Int
     }
     return seq to change
 }
+
+/**
+ * BLE 등록 기기·전파지도가 콘솔에서 바뀌었다(`ble.changed`) — **SDK 안에서만 쓴다.**
+ *
+ * 고객사는 BLE 를 모른다(UWB 를 못 쓰는 폰의 측위 재료일 뿐이다). 그래서 공개 [ConfigChange] 에 하위 타입을 늘리지 않는다 —
+ * 늘리면 고객 앱의 빠짐없는 `when` 이 깨진다. 코디네이터가 받아 등록 목록을 다시 받고 BLE provider 에 알린다.
+ * iOS `BleChange` 와 같다.
+ *
+ * @property buildingId 실려 오면 받아 두는 참고값일 뿐이다 — 콘솔은 테넌트 전체로 싣지 않고 보낸다(한 층만 구독한 앱도 다른 층
+ *   변경을 받아야 한다 — BLE 층 탐지는 모든 층을 쓴다). 층을 가려 반영하는 데 쓰지 않는다.
+ * @property floorId [buildingId] 와 같다(참고값).
+ */
+internal data class BleChange(val buildingId: String?, val floorId: String?, val kind: Kind) {
+    enum class Kind {
+        /** 기기 추가·수정·삭제·마스터 변경. (어느 쪽이든 SDK 는 등록 목록과 전파지도를 모두 다시 받는다.) */
+        ANCHORS,
+
+        /** 전파지도를 다시 올렸거나 그 위치 보정(offset)을 바꿨다. */
+        RADIO_MAP,
+    }
+
+    internal companion object {
+        /**
+         * `ble.changed` 프레임이면 그 신호, 아니면(다른 이벤트·깨진 JSON) null. 일련번호는 [ConfigChange.Companion.parse] 가 센다 —
+         * 그쪽은 이 이벤트를 모르는 타입으로 보고 `change == null` 로 돌려주므로 seq 추적이 끊기지 않는다.
+         */
+        fun parse(event: String, data: String): BleChange? {
+            if (event != "ble.changed") return null
+            val obj = try {
+                SdkJson.parseToJsonElement(data) as? JsonObject
+            } catch (e: SerializationException) {
+                null
+            } ?: return null
+            // kind 가 없거나 모르는 값이면 등록 목록으로 본다(SDK 가 하는 일은 어느 쪽이든 같다 — 참고용).
+            val kind = if ((obj["kind"] as? JsonPrimitive)?.takeIf { it.isString }?.content == "radio_map") Kind.RADIO_MAP else Kind.ANCHORS
+            return BleChange(
+                buildingId = (obj["building_id"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+                floorId = (obj["floor_id"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+                kind = kind,
+            )
+        }
+    }
+}

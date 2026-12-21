@@ -16,9 +16,10 @@
 
 | 項目 | 要件 |
 |---|---|
-| 測位 | **Android 17 (API 37) 以上** ・ UWB **DL-TDoA** 対応端末 ・ Bluetooth LE(フロア検出) |
+| UWB 測位 | **Android 17 (API 37) 以上** ・ UWB **DL-TDoA** 対応端末 ・ Bluetooth LE(フロア検出) |
+| BLE 測位 | UWB を使えない端末(Android 8.0 以上) ・ Bluetooth LE ・ コンソールへの BLE デバイス登録 — [BLE 測位](#ble-測位) |
 | 検証済み端末 | Google Pixel 10 Pro ・ Samsung Galaxy S25+ (SM-S936N, Android 17)。その他の機種は未検証です — 端末ごとに UWB チップの機能が異なるため、対象端末で測位できるか先に確認してください |
-| パッケージ導入 | **Android 8.0 (API 26) 以上**(`minSdk 26`)。Android 17 未満や UWB 非搭載端末でもアプリは正常に動作し、測位のみ無効になります(`OS_VERSION_TOO_LOW` / `E2001`) |
+| パッケージ導入 | **Android 8.0 (API 26) 以上**(`minSdk 26`)。Android 17 未満や UWB 非搭載端末でもアプリは正常に動作し、測位は BLE で行うか(コンソールに BLE デバイスがある場合)無効になります(`OS_VERSION_TOO_LOW` / `E2001`) |
 | ビルド環境 | アプリ: `compileSdk` 37 ・ JVM target **1.8 以上**(Java 8+)。SDK 自体は Java 17 でビルドしていますが、アプリが 17 に合わせる必要はありません |
 | 言語 | Java 8+ / Kotlin 1.9+ のアプリで利用可能 |
 
@@ -28,7 +29,8 @@ SDK が実際に動作するには、キーと空間設定が先に用意され�
 |---|---|
 | SDK キー (`ock_sdk_…`) | OneS1ght コンソール → **モバイル SDK** |
 | 建物・フロア・ロケーターの設置 | 統合管理者(導入時に実施) |
-| ゾーン | OneS1ght コンソール → **空間管理** |
+| ゾーン | OneS1ght コンソール → **スペーススタジオ** |
+| BLE デバイス・電波マップ (BLE 測位) | OneS1ght コンソール → **スペーススタジオ** → **BLE** タブ |
 
 ---
 
@@ -55,9 +57,10 @@ dependencyResolutionManagement {
 }
 ```
 
-アプリモジュールの `minSdk` は **26 以上**であれば導入できます。測位そのものは Android 17(API 37) 以上でのみ
+アプリモジュールの `minSdk` は **26 以上**であれば導入できます。UWB 測位は Android 17(API 37) 以上でのみ
 動作します — それ未満では `deviceAvailability` が `OS_VERSION_TOO_LOW`、`requestPermission(activity)` は
-ダイアログなしで `UNSUPPORTED`、`begin()` は `SdkError.OsVersionTooLow`(`E2001`)になります。初期化・空間取得・
+ダイアログなしで `UNSUPPORTED` になり、`begin()` はコンソールに BLE デバイスが登録されていれば BLE で測位し([BLE 測位](#ble-測位))、
+なければ `SdkError.OsVersionTooLow`(`E2001`)を throw します。初期化・空間取得・
 プロフィールなどそれ以外の機能は、すべての対応 OS で動作します。
 
 > 0.0.8 から更新する場合: 変更は不要です — 測位エンジンのみ更新されました(Galaxy S25+ の UWB セッション)。
@@ -78,8 +81,8 @@ dependencyResolutionManagement {
 > `com.ones1ght.sdk:android`)。パッケージ名は同じです。
 
 ライブラリ自身のマニフェストが `RANGING` ・ `BLUETOOTH_SCAN` ・ `ACCESS_FINE_LOCATION` ・
-`ACCESS_COARSE_LOCATION` ・ `INTERNET` ・ `ACCESS_NETWORK_STATE` ・ `CHANGE_NETWORK_STATE` 権限を
-アプリに自動的にマージします。アプリ側で個別に宣言する必要はありません。
+`ACCESS_COARSE_LOCATION` ・ `INTERNET` ・ `ACCESS_NETWORK_STATE` ・ `CHANGE_NETWORK_STATE` 権限と
+Android 11 以下向けの `BLUETOOTH` ・ `BLUETOOTH_ADMIN` をアプリに自動的にマージします。アプリ側で個別に宣言する必要はありません。
 
 ---
 
@@ -126,10 +129,8 @@ OneS1ght.initialize(context, "ock_sdk_…", new Callback<Void>() {
 
 ```kotlin
 when (OneS1ght.deviceAvailability) {
-    DeviceAvailability.AVAILABLE            -> { }
-    DeviceAvailability.OS_VERSION_TOO_LOW   -> showNotice("Android 17 以上が必要です")
-    DeviceAvailability.DEVICE_NOT_SUPPORTED -> showNotice("この端末は UWB に対応していません")
-    else                                    -> showNotice("測位を利用できません")
+    DeviceAvailability.AVAILABLE -> { }                        // UWB 測位
+    else                         -> requestBlePermissions()    // BLE 測位 — 権限はアプリが取得(Step 6「BLE 測位」)
 }
 ```
 
@@ -140,6 +141,9 @@ throw せず、ネットワークにもアクセスせず、待つこともあ�
 
 端末に UWB チップがあるかを確認します。チップはあっても DL-TDoA に対応しない稀な端末は、
 測位開始時に検出され `E2002` として記録されます。
+
+⚠️ **UWB 測位を基準にした結果です。** `AVAILABLE` でなくても、コンソールに BLE デバイスが登録されていれば `begin()` は
+BLE で測位します — この値で測位画面を塞がないでください。
 
 ---
 
@@ -152,7 +156,7 @@ Android は測位に必要な権限を一度に要求します — iOS のよう
 when (OneS1ght.requestPermission(activity)) {
     PermissionStatus.AUTHORIZED  -> { /* 測位開始可能 */ }
     PermissionStatus.DENIED      -> showSettingsGuide()      // 再要求は不可 — 設定アプリへ誘導
-    PermissionStatus.UNSUPPORTED -> showUnsupportedNotice()
+    PermissionStatus.UNSUPPORTED -> requestBlePermissions()     // UWB を使えない端末 — BLE 測位
     else                         -> showUnsupportedNotice()
 }
 ```
@@ -177,7 +181,7 @@ OneS1ght.requestPermission(activity, new Callback<PermissionStatus>() {
 選ぶか付近のデバイスを拒否すると、結果は `DENIED` です。
 
 ⚠️ `deviceAvailability != AVAILABLE` の場合、システムダイアログなしで即座に
-`UNSUPPORTED` を返します。3 つとも既に許可されている場合も、ダイアログなしで即座に
+`UNSUPPORTED` を返します — このような端末の BLE 測位の権限はアプリが自分で取得します([BLE 測位](#ble-測位))。3 つとも既に許可されている場合も、ダイアログなしで即座に
 `AUTHORIZED` を返します。それ以外は 30 秒応答がないと `DENIED` として確定します。
 
 ⚠️ 一度拒否されると、システムは再度ダイアログを表示しません — アプリの設定画面へ
@@ -192,7 +196,8 @@ SDK のマニフェストが以下の権限を宣言しており、Gradle の**�
 |---|---|
 | `INTERNET` · `ACCESS_NETWORK_STATE` · `CHANGE_NETWORK_STATE` | OneS1ght サーバー、測位エンジンのライセンス・ジオフェンス |
 | `RANGING` | UWB 測位 (Android 17+) |
-| `BLUETOOTH_SCAN` (`neverForLocation` なし) | エンジンが BLE スキャン結果からフロアを選びます |
+| `BLUETOOTH_SCAN` (`neverForLocation` なし) | エンジンが BLE スキャン結果からフロアを選びます ・ BLE 測位 (Android 12+) |
+| `BLUETOOTH` · `BLUETOOTH_ADMIN` (`maxSdkVersion` 30) | BLE 測位 (Android 11 以下) |
 | `ACCESS_FINE_LOCATION` · `ACCESS_COARSE_LOCATION` | 測位に必要な正確な位置情報 |
 
 ⚠️ 統合されるため、測位を開始しない画面しかなくても、アプリは位置情報・付近のデバイスを使うアプリとして扱われます
@@ -204,6 +209,8 @@ SDK のマニフェストが以下の権限を宣言しており、Gradle の**�
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.RANGING" tools:node="remove" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" tools:node="remove" />
+    <uses-permission android:name="android.permission.BLUETOOTH" tools:node="remove" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" tools:node="remove" />
 </manifest>
@@ -339,10 +346,10 @@ session.begin(new Callback<Void>() {
 `floorSession()` は常に同じインスタンスを返します — UWB 無線・測位エンジン・座標
 バッファは端末ごとに 1 つのため、セッションが複数あると物理的に競合します。
 
-⚠️ **`begin()` は権限を得てから呼んでください。** 権限なしで呼んでも `begin()` は throw
+⚠️ **`begin()` は権限を得てから呼んでください。** UWB 測位では権限なしで呼んでも `begin()` は throw
 しません — セッションは始まりますが座標は出ず、`E2003` が残ります。そのセッションが動いて
 いる間に再度呼んだ `begin()` は無視されるため、ユーザーが権限を許可した後は、まず `end()`
-を呼んでから `begin()` を呼び直してください。
+を呼んでから `begin()` を呼び直してください(BLE 測位ではセッションが閉じます — [BLE 測位](#ble-測位))。
 
 ℹ️ `begin(provider)` はカスタム測位ソースを受け取ります。ゾーンコールバック(`onZoneEnter` ・ `onZoneExit` ・ `onZoneDwell`)・
 `onFloorDetected`・`pause()`/`resume()` はどの provider でも同じ経路でセッションに届きます —
@@ -391,6 +398,46 @@ session.isPaused
 [I4001] Positioning started — visitor=v-20260928-001
 [I4002] Positioning stopped — visitor=v-20260928-001
 ```
+
+### BLE 測位
+
+UWB を使えない端末(Android 17 未満、または UWB チップなし)では、`begin()` はコンソール(**スペーススタジオ** → **BLE** タブ)に
+登録された BLE デバイスで測位します。使える登録デバイスがなければ、従来どおり `SdkError.OsVersionTooLow`(`E2001`) ・
+`SdkError.DeviceNotSupported`(`E2002`)を throw します。UWB を使える端末は、BLE デバイスが登録されていても UWB で測位します。
+
+| 項目 | BLE 測位 |
+|---|---|
+| フロア | フロアごとに指定したマスターデバイスを基準にフロアを見つけ、`onFloorDetected` で通知。登録デバイスが 20 秒間受信されないと `null` |
+| 座標 | そのフロアの電波マップとスマートフォンのモーションセンサーで計算し `onPosition` へ — UWB と同じフロアローカルのメートル、`z` は 0、立ち止まっている間も同じ座標が続けて届く |
+| 電波マップのないフロア | フロアのみ通知し、座標はなし(`E3010`) |
+| ゾーンイベント | 発生しない(`onZoneEnter` ・ `onZoneExit` ・ `onZoneDwell` ・ `onTriggers`) |
+| `pause()` | 座標のみ停止 — `resume()` ですぐに再開 |
+| バックグラウンド | 測位を停止し、フォアグラウンドに戻ると再開(UWB と同じ) |
+| コンソールの変更 | BLE デバイス ・ マスター ・ 電波マップを変更すると、アプリを再起動しなくても反映 |
+
+権限は**アプリが自分で**取得します。このような端末では `requestPermission(activity)` はダイアログなしで `UNSUPPORTED` を返し、
+`deviceAvailability` も UWB を基準にした結果なので、この 2 つの値で測位画面を塞がないでください。
+
+| 権限 | 対象 |
+|---|---|
+| `ACCESS_FINE_LOCATION` · `ACCESS_COARSE_LOCATION` | すべてのバージョン |
+| `BLUETOOTH_SCAN` | Android 12 以上 |
+
+```kotlin
+private val blePermissions =
+    registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        if (result.isNotEmpty() && result.values.all { it }) startPositioning()   // すべて許可 → begin()
+    }
+
+fun requestBlePermissions() {
+    val permissions = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) permissions += Manifest.permission.BLUETOOTH_SCAN
+    blePermissions.launch(permissions.toTypedArray())
+}
+```
+
+`begin()` が戻った後に BLE スキャンを開始できないと、セッションを閉じます — `onStopped(ENGINE_FAILED)` が届き、権限拒否
+`E2003` ・ Bluetooth オフ `E2004` ・ 端末の位置情報サービスオフ `E2005` が記録されます。原因を解消してから `begin()` を呼び直してください。
 
 ---
 
@@ -464,7 +511,7 @@ initialize ─→ begin ─→ [UWB 座標] ─┬─→ onPosition            (
 | バックグラウンド移行 | 測位停止 + 残りを送信 |
 | `end()` | 残りを送信 |
 
-⚠️ Android の UWB も**フォアグラウンド専用**です。バックグラウンドでは測位が停止し、
+⚠️ Android の UWB ・ BLE 測位も**フォアグラウンド専用**です。バックグラウンドでは測位が停止し、
 復帰時に再開されます — iOS と同じプラットフォームの制約です。
 
 ⚠️ バッファはメモリ上にあります。アプリが強制終了されると未送信の座標は失われます。
@@ -480,7 +527,9 @@ initialize ─→ begin ─→ [UWB 座標] ─┬─→ onPosition            (
 | アプリは動くが座標が出ない | `E3007` · `E2004` · `E2003` · `E4002` | BLE でフロアを検出できたか(付近のデバイス許可・Bluetooth オン) → ロケーター配置 |
 | ゾーンイベントが発火しない | `E3009` · `E3004` | フロア指定(`setFloorMap`)の有無、コンソールのゾーン名が現場の領域と一致するか |
 | データが別のフロアに記録される | `E3008` | アプリで指定したフロアとエンジンが検出したフロア |
-| 特定の端末でのみ動作しない | `E2001` · `E2002` | Android 17 / UWB DL-TDoA 対応端末か |
+| 特定の端末でのみ動作しない | `E2001` · `E2002` | Android 17 / UWB DL-TDoA 対応端末か、そうでなければコンソールに BLE デバイスが登録されているか |
+| BLE 測位が `begin()` 直後に閉じる | `E2003` · `E2004` · `E2005` | 位置情報 ・ 付近のデバイスの権限、Bluetooth ・ 端末の位置情報サービスがオンか |
+| BLE 測位でフロアだけ出て座標が出ない | `E3010` | そのフロアの電波マップ(コンソールのスペーススタジオ → BLE タブ) |
 | 権限ダイアログが再表示されない | `E2003` | 既に拒否済み — 設定アプリへ誘導 |
 | Bluetooth オフのまま開始した | `E2004` | クイック設定で Bluetooth をオン → 測位を再開始 |
 | 連携直後に 401 | `E1002` | キーの状態・環境(production/development) |
@@ -497,6 +546,7 @@ initialize ─→ begin ─→ [UWB 座標] ─┬─→ onPosition            (
 | `E2002` | UWB 非対応端末(Bluetooth のない端末を含む — 文脈 `engine=3 … unsupported`) |
 | `E2003` | 測位権限が拒否された |
 | `E2004` | Bluetooth がオフ |
+| `E2005` | 端末の位置情報サービスがオフ — BLE 測位を開始できない |
 | `E3001` | `setFloorMap(floor)` の建物がない(`SdkError.BuildingNotSet`) — フロアなしの `begin()` は正常なので記録されない |
 | `E3002` | フロアにロケーターがない |
 | `E3003` | フロアに UWB セッションがない |
@@ -505,6 +555,8 @@ initialize ─→ begin ─→ [UWB 座標] ─┬─→ onPosition            (
 | `E3007` | 20 秒以内に BLE でフロアを検出できない — 端末が BLE スキャン開始回数を制限した場合にも記録(コンテキスト `engine=13`、少し待って再開すると解消) |
 | `E3008` | エンジンが検出したフロアがアプリで指定したフロアと異なる |
 | `E3009` | エンジンの領域名に一致するコンソールゾーンがない — イベントを送らない |
+| `E3010` | フロアに使える BLE 電波マップがない — フロアのみ通知(コンテキスト `reason`) |
+| `E3011` | BLE デバイスを確認できない — 登録デバイスと同じデバイス名で、登録 MAC と異なるアドレスから受信(コンテキスト `reason=mac_mismatch`)。その信号は使わない |
 | `E4001` | UWB セッション失敗 |
 | `E4002` | 座標が算出されない |
 | `E4003` | 一部のロケーターが受信できない — **WARN、測位は継続します** |

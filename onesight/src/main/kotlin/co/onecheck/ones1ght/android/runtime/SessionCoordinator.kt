@@ -32,13 +32,19 @@ package co.onecheck.ones1ght.android.runtime
 
 import co.onecheck.ones1ght.android.FloorSession
 import co.onecheck.ones1ght.android.SdkError
+import co.onecheck.ones1ght.android.ble.BleAnchorsReloadable
+import co.onecheck.ones1ght.android.ble.BleFloorProvider
+import co.onecheck.ones1ght.android.ble.BleRadioMapReload
 import co.onecheck.ones1ght.android.internal.Iso8601
+import co.onecheck.ones1ght.android.model.BleAnchorFloor
+import co.onecheck.ones1ght.android.model.BleChange
 import co.onecheck.ones1ght.android.model.Building
 import co.onecheck.ones1ght.android.model.ConfigChange
 import co.onecheck.ones1ght.android.model.Coordinates
 import co.onecheck.ones1ght.android.model.Floor
 import co.onecheck.ones1ght.android.model.FloorLocators
 import co.onecheck.ones1ght.android.model.FloorState
+import co.onecheck.ones1ght.android.model.PositionSignal
 import co.onecheck.ones1ght.android.model.ReqVerify
 import co.onecheck.ones1ght.android.model.ReqZoneEvent
 import co.onecheck.ones1ght.android.model.ResSdkConfig
@@ -129,6 +135,7 @@ internal class SessionCoordinator(
         factory = liveFactory,
         onChange = { change -> deliverConfigChange(change) },
         onLog = { level, line -> log(level, line) },
+        onBleChange = { change -> handleBleChange(change) },
     )
 
     private val supervisor = EngineSupervisor(scope, engineRestartDelaysMs, reporter)
@@ -164,6 +171,13 @@ internal class SessionCoordinator(
      * false 로 돌아온다: 그건 재시도로 해결될 문제가 아니다.
      */
     var keyResolutionFailed: Boolean = false
+        private set
+
+    /**
+     * 콘솔에 등록된 고정 BLE 기기 목록(건물·층별) — UWB 를 못 쓰는 기기가 층을 찾는 재료다.
+     * null = 아직 못 받음(다음 begin 이 다시 받는다) · 빈 목록 = 등록된 기기 없음(이 경로가 없는 옛 서버 포함).
+     */
+    var bleAnchorFloors: List<BleAnchorFloor>? = null
         private set
 
     /** 전송 대기 좌표 수. */
@@ -316,7 +330,113 @@ internal class SessionCoordinator(
                 report(SdkInfoCode.RATE_APPLIED, "upload=${n}s", message = SdkLocalized.t("coord.uploadIntervalApplied", n))
             }
         }
+        // 등록된 고정 BLE 기기 목록 — 못 받아도 초기화는 통과한다.
+        loadBleAnchorsIfNeeded()
         isPrepared = true
+    }
+
+    /**
+     * 등록된 고정 BLE 기기 목록을 받는다 — 한 번 받았으면 다시 받지 않는다. **초기화를 막지 않는다.**
+     * 못 받으면 null 로 남겨 다음 begin 이 다시 받게 한다.
+     */
+    suspend fun loadBleAnchorsIfNeeded() {
+        if (bleAnchorFloors != null) return
+        fetchBleAnchors()
+    }
+
+    /**
+     * 이 경로가 없는 옛 서버였다(404) — 등록된 기기가 없는 것과 같다. 콘솔 변경(`ble.changed`·재동기화) 때는 다시 묻지 않고,
+     * begin() 때는 풀고 다시 묻는다([refreshBleAnchorsOnBegin]).
+     */
+    private var bleAnchorsUnsupported = false
+
+    /**
+     * 등록된 고정 BLE 기기 목록을 **새로** 받는다(받아 둔 것이 있어도) — 콘솔 변경(`ble.changed`·재동기화)이 부른다.
+     * 못 받으면 받아 둔 목록을 그대로 둔다. 이 경로가 없는 옛 서버면 묻지 않는다.
+     */
+    suspend fun refreshBleAnchors() {
+        if (bleAnchorsUnsupported) return
+        fetchBleAnchors()
+    }
+
+    /**
+     * begin() 의 새로 받기 — 옛 서버(404)로 적어 둔 것을 풀고 **늘** 다시 묻는다. 예전엔 한 번 404 면 프로세스 끝까지
+     * 묻지 않아, 그 사이 서버가 올라가도 앱을 다시 켜야 BLE 로 갔다. 또 404 면 다시 적어 둔다(콘솔 변경 때는 묻지 않게).
+     */
+    suspend fun refreshBleAnchorsOnBegin() {
+        bleAnchorsUnsupported = false
+        fetchBleAnchors()
+    }
+
+    private suspend fun fetchBleAnchors() {
+        try {
+            bleAnchorFloors = api.bleAnchors().floors
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiError.NotFound) {
+            bleAnchorFloors = emptyList() // 이 경로가 없는 옛 서버 — 등록된 기기가 없는 것과 같다
+            bleAnchorsUnsupported = true
+        } catch (e: Exception) {
+            log(LogLevel.WARN, "ble anchors unavailable: ${e::class.simpleName}")
+        }
+    }
+
+    // 콘솔 변경을 BLE provider 에 잇는 자리 — 받는 것은 늘 하나, 받는 중에 온 것은 끝난 뒤 한 번 더.
+    private var bleReloadJob: Job? = null
+    private var bleReloadAgain = false
+
+    /** 아직 반영하지 않은 `ble.changed` 가 있다 — 전파지도까지 다시 받게 한다(재동기화만이면 잊기만 한다). */
+    private var pendingBleChanged = false
+
+    /** 지금 등록 목록을 다시 받는 중인가 — 테스트가 끝을 기다린다. */
+    val isReloadingBleAnchors: Boolean get() = bleReloadJob != null
+
+    /**
+     * 콘솔에서 BLE 등록 기기·전파지도가 바뀌었다(`ble.changed` — SDK 내부 신호). 스트림이 코어 디스패처에서 부른다.
+     * 종류(kind)와 상관없이 등록 목록과 전파지도를 모두 다시 받는다 — 이벤트는 테넌트 전체로 오고 층을 싣지 않는다.
+     */
+    fun handleBleChange(change: BleChange) {
+        log(LogLevel.INFO, "live: ble.changed kind=${if (change.kind == BleChange.Kind.RADIO_MAP) "radio_map" else "anchors"}")
+        scheduleBleReload(changed = true)
+    }
+
+    /**
+     * 등록 목록을 다시 받아 BLE provider 에 반영한다.
+     *
+     * - [changed](`ble.changed`) — 받아 둔 전파지도를 모두 버리고, 잡은 층은 지금 다시 받아 좌표 계산을 새로 시작한다.
+     * - 재동기화(재연결·놓친 이벤트) — 받아 둔 전파지도는 잊기만 한다(다음에 그 층을 잡을 때 다시 받는다). 도는 계산은
+     *   그대로 둔다: 재연결은 층 지정·화면 복귀마다 일어나는데, 그때마다 계산을 다시 차리면 좌표가 끊긴다.
+     * - **BLE provider 로 측위 중일 때만 받는다.** 목록은 BLE provider 만 쓰고, 측위를 켤 때(begin)마다 새로 받는다 —
+     *   UWB 폰이나 측위를 안 하는 동안에는 재연결마다 서버를 두드릴 까닭이 없다.
+     * - 받는 중에 또 오면 접어 두었다가 끝난 뒤 한 번 더 받는다(동시에 둘을 받지 않는다). 못 받으면 받아 둔 목록 그대로다 —
+     *   그래도 전파지도는 위 규칙대로 다시 받게 한다.
+     *
+     * ⚠️ LAZY 로 자리를 먼저 잡고 시작한다 — Main.immediate 에서는 곧바로 돌아, 묻지 않는 옛 서버처럼 멈춤 없이 끝나면
+     *    끝난 뒤에야 bleReloadJob 이 채워져 다음 신호가 영영 「받는 중」 으로 보인다(stop() 의 stopInFlight 와 같은 까닭).
+     */
+    private fun scheduleBleReload(changed: Boolean) {
+        if (!isRunning || provider !is BleAnchorsReloadable) return
+        if (changed) pendingBleChanged = true
+        if (bleReloadJob != null) {
+            bleReloadAgain = true
+            return
+        }
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            do {
+                bleReloadAgain = false
+                val refetch = pendingBleChanged
+                pendingBleChanged = false
+                refreshBleAnchors()
+                // 받는 사이 측위가 끝났거나 다른 provider 로 바뀌었으면 넘긴다 — 다음 begin 이 새로 받는다.
+                val p = provider
+                if (isRunning && p is BleAnchorsReloadable) {
+                    p.reloadAnchors(if (refetch) BleRadioMapReload.REFETCH else BleRadioMapReload.FORGET)
+                }
+            } while (bleReloadAgain && isActive)
+        }
+        bleReloadJob = job
+        job.invokeOnCompletion { if (bleReloadJob === job) bleReloadJob = null }
+        job.start()
     }
 
     /**
@@ -782,6 +902,7 @@ internal class SessionCoordinator(
      */
     suspend fun teardown() {
         stopInFlight?.await()
+        bleReloadJob?.cancel()
         liveStream.detach()
         removeLifecycleObservers()
     }
@@ -793,6 +914,8 @@ internal class SessionCoordinator(
      */
     fun deliverConfigChange(change: ConfigChange) {
         if (change is ConfigChange.PlanChanged) spaceClient?.invalidatePlan(change.floorId)
+        // 놓친 사이 BLE 등록 기기가 바뀌었을 수 있다 — `ble.changed` 와 같이 다시 받는다(고객사에게는 그대로 넘긴다).
+        if (change is ConfigChange.ResyncNeeded) scheduleBleReload(changed = false)
         onConfigChange?.invoke(change)
     }
 
@@ -1007,7 +1130,10 @@ internal class SessionCoordinator(
         // 안드로이드 provider 는 층을 모를 수 있다(null) — 지정된 층으로 귀속한다. 그것도 없으면
         // floor_id 없이는 서버 계약이 성립하지 않으므로 싣지 않는다.
         val floor = floorId ?: floorState?.floorId ?: return
-        uploads.record(coordinates, floor, atMs)
+        // 어떤 신호로 잡은 좌표인가 — 낸 provider 로 점마다 정한다. BLE provider 만 "ble", 그 밖(내장 UWB·
+        // begin(provider) 로 넣은 것)은 "uwb" 다(주입 길은 지금 UWB 전용).
+        val signal = if (provider is BleFloorProvider) PositionSignal.BLE else PositionSignal.UWB
+        uploads.record(coordinates, floor, atMs, signal)
     }
 
     /** 존 판정 — 즉시 전송 (network 실패만 1회 재시도), triggers 는 호스트 콜백으로. DWELL 은 안 보낸다. */

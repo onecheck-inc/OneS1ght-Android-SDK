@@ -384,6 +384,11 @@
     "ja": "Bluetoothがオフです",
     "en": "Bluetooth is off"
   },
+  "code.E2005": {
+    "ko": "위치 서비스 꺼짐",
+    "ja": "位置情報サービスがオフです",
+    "en": "Location services are off"
+  },
   "code.E3001": {
     "ko": "층 미지정",
     "ja": "フロア未指定",
@@ -423,6 +428,16 @@
     "ko": "영역 이름에 맞는 콘솔 존 없음",
     "ja": "エリア名に一致するコンソールゾーンがありません",
     "en": "No console zone matches the area name"
+  },
+  "code.E3010": {
+    "ko": "층에 BLE 전파지도 없음",
+    "ja": "フロアにBLE電波マップがありません",
+    "en": "No BLE radio map for the floor"
+  },
+  "code.E3011": {
+    "ko": "BLE 기기 확인 실패 — 흉내 또는 MAC 변경 의심",
+    "ja": "BLE機器の確認に失敗 — なりすまし・MAC変更の疑い",
+    "en": "BLE device verification failed — spoofing or MAC change suspected"
   },
   "code.E4001": {
     "ko": "UWB 세션 실패",
@@ -508,5 +523,50 @@
     "ko": "전송 주기 적용",
     "ja": "送信周期を適用",
     "en": "Upload rate applied"
+  },
+  "ble.floorSearch": {
+    "ko": "BLE 층 탐지 시작: 등록 기기 %d대 · 층 %d개",
+    "ja": "BLE 階検出を開始: 登録機器 %d台 · 階 %d件",
+    "en": "BLE floor detection started: %d registered devices · %d floors"
+  },
+  "ble.floorDetected": {
+    "ko": "BLE 층 탐지: floor %@",
+    "ja": "BLE 階検出: floor %@",
+    "en": "BLE floor detected: floor %@"
+  },
+  "ble.floorLost": {
+    "ko": "BLE 층 탐지: 등록 기기가 들리지 않아 층을 다시 찾습니다",
+    "ja": "BLE 階検出: 登録機器が受信できないため階を再検出します",
+    "en": "BLE floor detection: registered devices are no longer heard — searching again"
+  },
+  "ble.positionStart": {
+    "ko": "BLE 좌표 계산 시작: floor %@ · 칸 %d개 · 기기 %d대",
+    "ja": "BLE 座標計算を開始: floor %@ · セル %d個 · 機器 %d台",
+    "en": "BLE positioning started: floor %@ · %d cells · %d devices"
+  },
+  "ble.mapUnavailable": {
+    "ko": "BLE 좌표 계산 안 함: floor %@ 의 전파지도를 쓸 수 없습니다 (%@) — 층만 알립니다",
+    "ja": "BLE 座標計算なし: floor %@ の電波マップを使用できません (%@) — 階のみ通知します",
+    "en": "BLE positioning off: the radio map of floor %@ is not usable (%@) — reporting the floor only"
+  },
+  "ble.mapFetchRetry": {
+    "ko": "BLE 전파지도를 받지 못했습니다: floor %@ — 잠시 뒤 다시 받습니다",
+    "ja": "BLE 電波マップを取得できませんでした: floor %@ — しばらくして再取得します",
+    "en": "BLE radio map fetch failed: floor %@ — retrying shortly"
+  },
+  "ble.anchorsReloaded": {
+    "ko": "BLE 등록 기기 변경 반영: 등록 기기 %d대 · 층 %d개 (스캔은 그대로)",
+    "ja": "BLE 登録機器の変更を反映: 登録機器 %d台 · 階 %d件 (スキャンは継続)",
+    "en": "BLE registered devices updated: %d devices · %d floors (scan kept running)"
+  },
+  "ble.anchorsWithoutMac": {
+    "ko": "BLE 등록 기기 %d대는 MAC 이 없거나 읽을 수 없어 쓰지 않습니다 — 콘솔에서 MAC 을 넣어 주세요",
+    "ja": "BLE 登録機器 %d台は MAC がないか読めないため使用しません — コンソールで MAC を入力してください",
+    "en": "%d BLE registered devices have no readable MAC and are ignored — add the MAC in the console"
+  },
+  "ble.macMismatch": {
+    "ko": "BLE 기기 확인 실패: 디바이스 이름 %@ 이(가) 등록 MAC 과 다른 주소(%@)로 들립니다 — 맞추지 않습니다",
+    "ja": "BLE 機器の確認に失敗: デバイス名 %@ が登録 MAC と異なるアドレス(%@)で受信されました — 照合しません",
+    "en": "BLE device verification failed: device name %@ is heard from an address (%@) other than its registered MAC — not matched"
   }
 }

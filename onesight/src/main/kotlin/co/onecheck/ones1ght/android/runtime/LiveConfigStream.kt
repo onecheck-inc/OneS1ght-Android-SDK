@@ -17,6 +17,7 @@ package co.onecheck.ones1ght.android.runtime
 //  포팅 원본: LiveConfigStream.swift.
 //
 
+import co.onecheck.ones1ght.android.model.BleChange
 import co.onecheck.ones1ght.android.model.ConfigChange
 import co.onecheck.ones1ght.android.model.parse
 import kotlinx.coroutines.CoroutineScope
@@ -56,6 +57,12 @@ internal class LiveConfigStream(
         .readTimeout(60, TimeUnit.SECONDS)
         .callTimeout(0, TimeUnit.SECONDS)
         .build()
+
+    /**
+     * BLE 등록 기기·전파지도가 바뀌었다(`ble.changed`) — SDK 안에서만 쓴다(고객사 [onChange] 로는 가지 않는다).
+     * 스트림을 만든 쪽([LiveStreamController])이 단다 — 만드는 자리(factory)의 모양은 그대로 둔다.
+     */
+    var onBleChange: ((BleChange) -> Unit)? = null
 
     @Volatile private var job: Job? = null
 
@@ -164,7 +171,7 @@ internal class LiveConfigStream(
         }
     }
 
-    /** 프레임 1건 처리 — 갭 판정 후 고객사 통지. 테스트에서 직접 부른다(네트워크 없이). */
+    /** 프레임 1건 처리 — 갭 판정 후 고객사 통지(BLE 변경은 코디네이터로만). 테스트에서 직접 부른다(네트워크 없이). */
     internal fun ingest(frame: SseFrame) {
         val signal = ConfigChange.parse(frame.event, frame.data) ?: return
         val (seq, change) = signal
@@ -177,6 +184,13 @@ internal class LiveConfigStream(
             lastSeq = seq
         }
         if (change != null) deliver(change)
+        BleChange.parse(frame.event, frame.data)?.let { ble ->
+            try {
+                onBleChange?.invoke(ble)
+            } catch (e: Exception) {
+                log(LogLevel.WARN, SdkLocalized.t("live.callbackFailed", "${e.javaClass.simpleName}: ${e.message}"))
+            }
+        }
     }
 
     /** 연결이 (재)수립됐다 — 기준선을 새로 잡고 재동기화를 알린다. */
